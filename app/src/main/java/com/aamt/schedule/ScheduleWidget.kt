@@ -174,16 +174,24 @@ class ScheduleWidget : AppWidgetProvider() {
                 if (t.closure != null) "Classes are suspended today" else if (t.classes.isEmpty()) "No classes today" else "All classes done for today")
         } else v.setViewVisibility(R.id.notice, View.GONE)
 
-        val shown = if (t.closure == null) upcoming.take(4) else emptyList()
+        val allDone = t.closure == null && current == null && upcoming.isEmpty() && t.classes.isNotEmpty()
+        val shown = when {
+            t.closure != null -> emptyList()
+            allDone -> t.classes.take(4)          // keep today's classes visible, dimmed
+            else -> upcoming.take(4)
+        }
+        val dimWhite = Color.parseColor("#8FA0C0")
         for (i in 1..4) {
             val card = rid(ctx, "card$i")
             if (i <= shown.size) {
                 val c = shown[i - 1]
+                val col = if (allDone) ((c.color and 0x00FFFFFF) or (0x80 shl 24)) else c.color
                 v.setViewVisibility(card, View.VISIBLE)
-                v.setInt(rid(ctx, "bar$i"), "setBackgroundColor", c.color)
-                v.setTextViewText(rid(ctx, "code$i"), c.id)
-                v.setTextColor(rid(ctx, "code$i"), c.color)
+                v.setInt(rid(ctx, "bar$i"), "setBackgroundColor", col)
+                v.setTextViewText(rid(ctx, "code$i"), if (allDone) c.id + "  ✓" else c.id)
+                v.setTextColor(rid(ctx, "code$i"), col)
                 v.setTextViewText(rid(ctx, "desc$i"), c.desc)
+                v.setTextColor(rid(ctx, "desc$i"), if (allDone) dimWhite else Color.WHITE)
                 v.setTextViewText(rid(ctx, "meta$i"), listOf(c.room, c.prof).filter { it.isNotEmpty() }.joinToString(" · "))
                 v.setTextViewText(rid(ctx, "time$i"), fmt12(c.start) + "\n– " + fmt12(c.end))
             } else v.setViewVisibility(card, View.GONE)
