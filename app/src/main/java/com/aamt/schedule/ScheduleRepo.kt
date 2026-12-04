@@ -6,6 +6,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
 import java.util.Calendar
 import java.util.Locale
 
@@ -13,7 +17,7 @@ data class Cls(
     val key: String, val id: String, val desc: String, val color: Int,
     val room: String, val prof: String, val start: Int, val end: Int
 )
-data class Today(val classes: List<Cls>, val closure: String?)
+data class Today(val classes: List<Cls>, val closure: String?, val cancelled: List<Cls> = emptyList())
 data class ExamInfo(val phase: String, val name: String, val remaining: String)
 data class TaskItem(val id: String, val title: String, val sub: String, val chip: String,
                     val chipColor: Int, val color: Int, val isEvent: Boolean)
@@ -22,6 +26,10 @@ data class ExamRow(val title: String, val sub: String, val remaining: String, va
 object ScheduleRepo {
     private const val PROJECT = "schedule-3f07b"
     private const val KEY = "AIzaSyDk3u5hfhqe-X76lbWqDX-HIJVvrCHW0"
+    private const val SITE = "https://aamtschedule.github.io/AAMT_1-3/"
+    private val fetchLock = Any()
+    private val arrCache = ConcurrentHashMap<String, Pair<String, JSONArray>>()
+    @Volatile private var schedCache: JSONObject? = null
     private val COLS = listOf("sessions", "subjects", "sessionCancellations", "dayClosures", "examDates", "events")
     private val LAB = Regex("lab|hangar|workshop|fabrication|simulation", RegexOption.IGNORE_CASE)
     private val DAYS = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
@@ -30,8 +38,26 @@ object ScheduleRepo {
     private fun firstNonEmpty(vararg v: String?): String = v.firstOrNull { !it.isNullOrEmpty() } ?: ""
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
 
-    private fun arr(ctx: Context, col: String): JSONArray =
-        try { JSONArray(prefs(ctx).getString("c_$col", "[]")) } catch (e: Exception) { JSONArray() }
+    private fun arr(ctx: Context, col: String): JSONArray {
+        val raw = prefs(ctx).getString("c_$col", "[]") ?: "[]"
+        val hit = arrCache[col]
+        if (hit != null && hit.first == raw) return hit.second
+        val a = try { JSONArray(raw) } catch (e: Exception) { JSONArray() }
+        arrCache[col] = Pair(raw, a)
+        return a
+    }
+
+    /** Saved copy of one Firestore collection (events, dayClosures, ...). */
+    fun rows(ctx: Context, col: String): JSONArray = arr(ctx, col)
+
+    /** The bundled timetable, parsed once. */
+    private fun sched(ctx: Context): JSONObject {
+        val c = schedCache
+        if (c != null) return c
+        val o = JSONObject(ctx.assets.open("schedule.json").bufferedReader().use { it.readText() })
+        schedCache = o
+        return o
+    }
 
     // ---------- Firestore REST ----------
     private fun fv(v: JSONObject): Any? = when {
@@ -55,34 +81,170 @@ object ScheduleRepo {
         else -> null
     }
 
+    private class Res(val docs: JSONArray?, val code: Int)
+
+    private fun http(method: String, url: String, body: String?, bearer: String?,
+                     type: String = "application/json"): Pair<Int, String> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 10000
+            conn.readTimeout = 15000
+            conn.setRequestProperty("Referer", SITE + "index.html")
+            if (bearer != null) conn.setRequestProperty("Authorization", "Bearer $bearer")
+            if (body != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", type)
+                conn.outputStream.use { it.write(body.toByteArray()) }
+            }
+            val code = conn.responseCode
+            val st = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = st?.bufferedReader()?.use { it.readText() } ?: ""
+            return Pair(code, text)
+        } finally { conn.disconnect() }
+    }
+
+    /** Reads one collection, following Firestore's page tokens so nothing is cut off. */
+    private fun fetchCol(project: String, key: String, col: String, bearer: String?): Res {
+        val out = JSONArray()
+        var page = ""
+        var guard = 0
+        while (guard++ < 40) {
+            var u = "https://firestore.googleapis.com/v1/projects/$project/databases/(default)/documents/$col?pageSize=300&key=$key"
+            if (page.isNotEmpty()) u += "&pageToken=" + URLEncoder.encode(page, "UTF-8")
+            val (code, body) = http("GET", u, null, bearer)
+            if (code != 200) return Res(null, code)
+            val root = JSONObject(body)
+            val docs = root.optJSONArray("documents")
+            if (docs != null) for (i in 0 until docs.length()) {
+                val d = docs.getJSONObject(i)
+                val o = JSONObject()
+                val f = d.optJSONObject("fields")
+                if (f != null) for (k in f.keys()) { val x = fv(f.getJSONObject(k)); if (x != null) o.put(k, x) }
+                o.put("id", d.getString("name").substringAfterLast('/'))
+                out.put(o)
+            }
+            page = root.optString("nextPageToken", "")
+            if (page.isEmpty()) break
+        }
+        return Res(out, 200)
+    }
+
+    /** Anonymous Firebase sign-in, only used when the database refuses key-only reads. */
+    private fun anonToken(ctx: Context, key: String): String? {
+        val p = prefs(ctx)
+        val tok = p.getString("fb_tok", null)
+        if (tok != null && System.currentTimeMillis() < p.getLong("fb_tok_exp", 0L) - 60000L) return tok
+        fun save(id: String, rt: String, secs: Long) {
+            p.edit().putString("fb_tok", id).putString("fb_rt", rt)
+                .putLong("fb_tok_exp", System.currentTimeMillis() + secs * 1000L).apply()
+        }
+        try {
+            val rt = p.getString("fb_rt", null)
+            if (rt != null) {
+                val r = http("POST", "https://securetoken.googleapis.com/v1/token?key=$key",
+                    "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(rt, "UTF-8"), null,
+                    "application/x-www-form-urlencoded")
+                if (r.first == 200) {
+                    val o = JSONObject(r.second)
+                    save(o.getString("id_token"), o.getString("refresh_token"), o.getString("expires_in").toLong())
+                    return o.getString("id_token")
+                }
+            }
+            val r2 = http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$key",
+                "{\"returnSecureToken\":true}", null)
+            if (r2.first == 200) {
+                val o = JSONObject(r2.second)
+                save(o.getString("idToken"), o.getString("refreshToken"), o.getString("expiresIn").toLong())
+                return o.getString("idToken")
+            }
+        } catch (e: Exception) { }
+        return null
+    }
+
+    /** If the built-in Firebase key is rejected, read the current one from the live website. */
+    private fun discoverConfig(): Pair<String, String>? {
+        try {
+            val html = http("GET", SITE + "index.html", null, null).second
+            val sources = ArrayList<String>()
+            sources.add(html)
+            val re = Regex("<script[^>]+src=[\"']([^\"']+)[\"']")
+            var n = 0
+            for (m in re.findAll(html)) {
+                if (n >= 8) break
+                var src = m.groupValues[1]
+                if (src.startsWith("//")) src = "https:$src"
+                if (!src.startsWith("http")) src = SITE + src.removePrefix("./").removePrefix("/")
+                else if (!src.contains("aamtschedule.github.io")) continue
+                try { sources.add(http("GET", src, null, null).second); n++ } catch (e: Exception) { }
+            }
+            val keyRe = Regex("apiKey[\"']?\\s*[:=]\\s*[\"'](AIza[0-9A-Za-z_\\-]{20,})[\"']")
+            val projRe = Regex("projectId[\"']?\\s*[:=]\\s*[\"']([A-Za-z0-9_\\-]+)[\"']")
+            for (src in sources) {
+                val k = keyRe.find(src)?.groupValues?.get(1)
+                if (k != null) return Pair(k, projRe.find(src)?.groupValues?.get(1) ?: PROJECT)
+            }
+        } catch (e: Exception) { }
+        return null
+    }
+
     /** Downloads the live schedule data. Returns true if at least one collection was refreshed. */
     fun fetchAll(ctx: Context): Boolean {
-        var ok = false
-        for (col in COLS) {
-            try {
-                val url = URL("https://firestore.googleapis.com/v1/projects/$PROJECT/databases/(default)/documents/$col?pageSize=300&key=$KEY")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.setRequestProperty("Referer", "https://aamtschedule.github.io/AAMT_1-3/index.html")
-                if (conn.responseCode != 200) { conn.disconnect(); continue }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                val docs = JSONObject(body).optJSONArray("documents")
-                val out = JSONArray()
-                if (docs != null) for (i in 0 until docs.length()) {
-                    val d = docs.getJSONObject(i)
-                    val o = JSONObject()
-                    val f = d.optJSONObject("fields")
-                    if (f != null) for (k in f.keys()) { val x = fv(f.getJSONObject(k)); if (x != null) o.put(k, x) }
-                    o.put("id", d.getString("name").substringAfterLast('/'))
-                    out.put(o)
-                }
-                prefs(ctx).edit().putString("c_$col", out.toString()).apply()
-                ok = true
-            } catch (e: Exception) { /* keep cached copy */ }
+        return synchronized(fetchLock) {
+            val p = prefs(ctx)
+            var key = p.getString("fb_key", null) ?: KEY
+            var project = p.getString("fb_project", null) ?: PROJECT
+            var useAuth = p.getBoolean("fb_auth", false)
+            var discovered = false
+            var okCount = 0
+            var lastErr = ""
+            for (col in COLS) {
+                try {
+                    var token: String? = if (useAuth) anonToken(ctx, key) else null
+                    var r = fetchCol(project, key, col, token)
+                    if ((r.code == 401 || r.code == 403) && token == null) {
+                        token = anonToken(ctx, key)
+                        if (token != null) {
+                            r = fetchCol(project, key, col, token)
+                            if (r.docs != null) { useAuth = true; p.edit().putBoolean("fb_auth", true).apply() }
+                        }
+                    }
+                    if (r.docs == null && (r.code == 400 || r.code == 403 || r.code == 404) && !discovered) {
+                        discovered = true
+                        val cfg = discoverConfig()
+                        if (cfg != null && (cfg.first != key || cfg.second != project)) {
+                            key = cfg.first
+                            project = cfg.second
+                            p.edit().putString("fb_key", key).putString("fb_project", project).apply()
+                            r = fetchCol(project, key, col, token)
+                        }
+                    }
+                    val d = r.docs
+                    if (d != null) { p.edit().putString("c_$col", d.toString()).apply(); okCount++ }
+                    else lastErr = "Sync failed (${r.code})"
+                } catch (e: Exception) { lastErr = "Offline" }
+            }
+            val now = System.currentTimeMillis()
+            val ed = p.edit().putLong("sync_time", now)
+                .putBoolean("sync_ok", okCount == COLS.size)
+                .putString("sync_msg", if (okCount in 1 until COLS.size) "Partly updated" else lastErr)
+            if (okCount > 0) ed.putLong("sync_ok_time", now)
+            ed.apply()
+            okCount > 0
         }
-        return ok
+    }
+
+    /** One short line for the widget: when it last updated, or why it could not. */
+    fun syncStatus(ctx: Context): String {
+        val p = prefs(ctx)
+        if (p.getBoolean("syncing", false)) return "Updating…"
+        val f = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+        val okT = p.getLong("sync_ok_time", 0L)
+        if (p.getLong("sync_time", 0L) == 0L) return "Not synced yet · tap ↻"
+        if (p.getBoolean("sync_ok", false)) return "Updated " + f.format(Date(okT))
+        val msg = p.getString("sync_msg", "") ?: ""
+        val why = if (msg.isEmpty()) "Offline" else msg
+        return if (okT == 0L) "$why · no saved data" else "$why · data from " + f.format(Date(okT))
     }
 
     // ---------- today's classes (mirrors getEffectiveCourses on the site) ----------
@@ -111,7 +273,7 @@ object ScheduleRepo {
     }
 
     fun today(ctx: Context, sem: Int, now: Calendar): Today {
-        val data = JSONObject(ctx.assets.open("schedule.json").bufferedReader().use { it.readText() })
+        val data = sched(ctx)
         val base = data.getJSONObject(sem.toString()).getJSONArray("courses")
         val otherIds = HashSet<String>()
         val oc = data.getJSONObject(if (sem == 1) "2" else "1").getJSONArray("courses")
@@ -205,7 +367,8 @@ object ScheduleRepo {
             val x = cancels.getJSONObject(i)
             if (x.s("date") == dk) cancelled.add(x.s("sessionKey"))
         }
-        return Today(out.filter { it.key !in cancelled }.sortedBy { it.start }, null)
+        return Today(out.filter { it.key !in cancelled }.sortedBy { it.start }, null,
+            out.filter { it.key in cancelled }.sortedBy { it.start })
     }
 
     // ---------- exam countdown (Prelim etc.) ----------
@@ -243,7 +406,7 @@ object ScheduleRepo {
     }
 
     // ---------- tasks tab (assignments, bring/review, events) ----------
-    private val MONTHS = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    val MONTHS = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
     private fun dayNum(dk: String): Long {
         val p = dk.split("-")
@@ -253,11 +416,11 @@ object ScheduleRepo {
         return Math.round(c.timeInMillis / 86400000.0)
     }
 
-    private fun shortDate(dk: String): String =
+    fun shortDate(dk: String): String =
         try { val p = dk.split("-"); MONTHS[p[1].toInt() - 1] + " " + p[2].toInt() } catch (e: Exception) { dk }
 
     fun tasks(ctx: Context, sem: Int, now: Calendar, done: Set<String>): List<TaskItem> {
-        val data = JSONObject(ctx.assets.open("schedule.json").bufferedReader().use { it.readText() })
+        val data = sched(ctx)
         val base = data.getJSONObject(sem.toString()).getJSONArray("courses")
         val otherIds = HashSet<String>()
         val oc = data.getJSONObject(if (sem == 1) "2" else "1").getJSONArray("courses")
@@ -371,7 +534,7 @@ object ScheduleRepo {
     private fun otherSemIds(ctx: Context, sem: Int): Set<String> {
         val out = HashSet<String>()
         try {
-            val data = JSONObject(ctx.assets.open("schedule.json").bufferedReader().use { it.readText() })
+            val data = sched(ctx)
             val oc = data.getJSONObject(if (sem == 1) "2" else "1").getJSONArray("courses")
             for (i in 0 until oc.length()) out.add(oc.getJSONObject(i).getString("id"))
         } catch (e: Exception) { }
@@ -400,13 +563,13 @@ object ScheduleRepo {
         return Marks(items, exams)
     }
 
-    /** Map of date -> closure reason for the given dates. */
-    fun closureMap(ctx: Context, dks: List<String>): Map<String, String> {
-        val cl = arr(ctx, "dayClosures")
+    /** Dates that have no classes (suspension, or every class of the day cancelled) -> reason. */
+    fun closureMap(ctx: Context, sem: Int, dks: List<String>): Map<String, String> {
         val out = HashMap<String, String>()
-        for (dk in dks) for (i in 0 until cl.length()) {
-            val x = cl.getJSONObject(i)
-            if (closureApplies(x, dk)) { out[dk] = firstNonEmpty(x.s("reason"), "No classes"); break }
+        for (dk in dks) {
+            val t = try { today(ctx, sem, calOf(dk)) } catch (e: Exception) { continue }
+            if (t.closure != null) out[dk] = t.closure
+            else if (t.classes.isEmpty() && t.cancelled.isNotEmpty()) out[dk] = "Classes cancelled"
         }
         return out
     }
@@ -417,7 +580,10 @@ object ScheduleRepo {
         val dk = dateKey(cal)
         val t = today(ctx, sem, cal)
         if (t.closure != null) out.add("No classes · " + t.closure)
-        else for (c in t.classes) out.add(clock12(c.start) + "  " + c.id + (if (c.room.isNotEmpty()) " · " + c.room else ""))
+        else {
+            for (c in t.classes) out.add(clock12(c.start) + "  " + c.id + (if (c.room.isNotEmpty()) " · " + c.room else ""))
+            for (c in t.cancelled) out.add("Cancelled · " + clock12(c.start) + "  " + c.id)
+        }
         val other = otherSemIds(ctx, sem)
         val events = arr(ctx, "events")
         for (i in 0 until events.length()) {

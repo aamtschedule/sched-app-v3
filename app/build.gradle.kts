@@ -9,8 +9,8 @@ android {
         applicationId = "com.aamt.schedule"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 4
+        versionName = "4.0"
     }
     buildFeatures { buildConfig = true }
     flavorDimensions += "edition"
@@ -34,4 +34,5 @@ android {
 }
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.work:work-runtime:2.9.1")
 }

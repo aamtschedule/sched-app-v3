@@ -33,6 +33,14 @@
                 android:textColor="#9FB0CF"
                 android:textSize="11sp"
                 android:textStyle="bold" />
+            <TextView
+                android:id="@+id/syncLine"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textColor="#6F82A6"
+                android:textSize="9sp" />
         </LinearLayout>
         <LinearLayout
             android:layout_width="wrap_content"
@@ -40,9 +48,23 @@
             android:orientation="horizontal"
             android:gravity="center_vertical">
             <TextView
+                android:id="@+id/refreshBtn"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/card_exam"
+                android:paddingLeft="10dp"
+                android:paddingRight="10dp"
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"
+                android:text="↻"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+            <TextView
                 android:id="@+id/notesBtn"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginLeft="6dp"
                 android:background="@drawable/card_exam"
                 android:paddingLeft="10dp"
                 android:paddingRight="10dp"
@@ -1480,7 +1502,7 @@
             android:layout_marginTop="6dp"
             android:background="@drawable/card_class"
             android:padding="8dp"
-            android:maxLines="8"
+            android:maxLines="10"
             android:ellipsize="end"
             android:textColor="#DCE6FF"
             android:textSize="11sp" />

@@ -28,6 +28,12 @@ class AdminActivity : Activity() {
         web.loadUrl("https://aamtschedule.github.io/AAMT_1-3/admin.html")
     }
 
+    override fun onStop() {
+        super.onStop()
+        val app = applicationContext
+        Thread { try { SyncWorker.runNow(app) } catch (e: Exception) { } }.start()   // widget picks up admin edits
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (web.canGoBack()) web.goBack() else super.onBackPressed()

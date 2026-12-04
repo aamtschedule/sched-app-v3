@@ -22,6 +22,11 @@ class ScheduleWidget : AppWidgetProvider() {
         renderAll(context)
     }
 
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        SyncWorker.enqueue(context)      // keeps the widget fresh in the background
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val p = context.getSharedPreferences("prefs", Context.MODE_PRIVATE)
@@ -51,8 +56,10 @@ class ScheduleWidget : AppWidgetProvider() {
                 p.edit().putStringSet("done", set).apply()
                 renderAll(context)
             }
+            ACTION_RENDER -> renderAll(context)          // redraw from saved data only
             AppWidgetManager.ACTION_APPWIDGET_UPDATE,
             AppWidgetManager.ACTION_APPWIDGET_ENABLED,
+            ACTION_SYNC,                                 // the ↻ button
             ACTION_REFRESH,
             Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_TIME_CHANGED,
@@ -60,7 +67,7 @@ class ScheduleWidget : AppWidgetProvider() {
                 renderAll(context)                       // show cached data right away
                 val pending = goAsync()
                 Thread {
-                    try { if (ScheduleRepo.fetchAll(context)) renderAll(context) }   // then refresh from live data
+                    try { SyncWorker.runNow(context) }   // fetch, notify, redraw
                     catch (e: Exception) { }
                     finally { pending.finish() }
                 }.start()
@@ -110,6 +117,9 @@ class ScheduleWidget : AppWidgetProvider() {
         // ---- header (the clock itself is a live TextClock) ----
         v.setTextViewText(R.id.date, SimpleDateFormat("EEEE · MMM d, yyyy", Locale.getDefault()).format(now.time).uppercase())
         v.setTextViewText(R.id.sem, if (sem == 1) "1st Sem" else "2nd Sem")
+        v.setTextViewText(R.id.syncLine, ScheduleRepo.syncStatus(ctx))
+        v.setOnClickPendingIntent(R.id.refreshBtn, PendingIntent.getBroadcast(ctx, 5,
+            Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_SYNC), flags))
 
         val current = t.classes.firstOrNull { nowMin >= it.start && nowMin < it.end }
         val upcoming = t.classes.filter { it.start > nowMin }
@@ -176,6 +186,7 @@ class ScheduleWidget : AppWidgetProvider() {
             for (id in intArrayOf(R.id.nowLabel, R.id.nowCode, R.id.nowDesc, R.id.nowTime)) v.setTextColor(id, current.color)
             val pct = ((nowMin - current.start) * 100 / (current.end - current.start).coerceAtLeast(1)).coerceIn(0, 100)
             v.setProgressBar(R.id.nowProgress, 100, pct, false)
+            v.setOnClickPendingIntent(R.id.nowCard, notesIntent(ctx, 49, current.id))
             if (Build.VERSION.SDK_INT >= 31)
                 v.setColorStateList(R.id.nowProgress, "setProgressTintList", ColorStateList.valueOf(current.color))
         } else v.setViewVisibility(R.id.nowCard, View.GONE)
@@ -206,6 +217,7 @@ class ScheduleWidget : AppWidgetProvider() {
                 v.setTextColor(rid(ctx, "desc$i"), if (allDone) dimWhite else Color.WHITE)
                 v.setTextViewText(rid(ctx, "meta$i"), listOf(c.room, c.prof).filter { it.isNotEmpty() }.joinToString(" · "))
                 v.setTextViewText(rid(ctx, "time$i"), fmt12(c.start) + "\n– " + fmt12(c.end))
+                v.setOnClickPendingIntent(card, notesIntent(ctx, 40 + i, c.id))
             } else v.setViewVisibility(card, View.GONE)
         }
 
@@ -218,6 +230,8 @@ class ScheduleWidget : AppWidgetProvider() {
         } else {
             v.setViewVisibility(R.id.tasksEmpty, View.GONE)
             v.setViewVisibility(R.id.tasksHint, View.VISIBLE)
+            v.setTextViewText(R.id.tasksHint, "Tap a task to mark it done" +
+                (if (tasks.size > taskRows.size) " · +${tasks.size - taskRows.size} more in the calendar" else ""))
         }
         for (i in 1..6) {
             val row = rid(ctx, "trow$i")
@@ -268,7 +282,7 @@ class ScheduleWidget : AppWidgetProvider() {
                 dks.add(ScheduleRepo.dateKey(d))
             }
             val marks = ScheduleRepo.marks(ctx, sem, done)
-            val closed = ScheduleRepo.closureMap(ctx, dks)
+            val closed = ScheduleRepo.closureMap(ctx, sem, dks)
             val todayKey = ScheduleRepo.dateKey(now)
             val selKey = prefs.getString("calSel", todayKey) ?: todayKey
             for (n in 0 until 42) {
@@ -307,9 +321,10 @@ class ScheduleWidget : AppWidgetProvider() {
         }
 
         // notes button: opens the notes screen on the current (or next) class's subject
-        v.setOnClickPendingIntent(R.id.notesBtn, PendingIntent.getActivity(ctx, 3,
-            Intent(ctx, NotesActivity::class.java).putExtra("subject", (current ?: next)?.id ?: ""), flags))
+        v.setOnClickPendingIntent(R.id.notesBtn, notesIntent(ctx, 3, (current ?: next)?.id ?: ""))
 
+        v.setOnClickPendingIntent(R.id.nextLine, PendingIntent.getActivity(ctx, 4,
+            Intent(ctx, AlarmSettingsActivity::class.java), flags))
         v.setOnClickPendingIntent(R.id.root,
             PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), flags))
         v.setOnClickPendingIntent(R.id.sem,
@@ -317,6 +332,11 @@ class ScheduleWidget : AppWidgetProvider() {
                 Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_TOGGLE), flags))
         return v
     }
+
+    private fun notesIntent(ctx: Context, code: Int, subject: String): PendingIntent =
+        PendingIntent.getActivity(ctx, code,
+            Intent(ctx, NotesActivity::class.java).putExtra("subject", subject).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     /** Wake the widget at the next class start/end (or in 15 minutes) so "NOW" stays accurate. */
     private fun scheduleNext(ctx: Context, t: Today, now: Calendar) {
@@ -340,6 +360,13 @@ class ScheduleWidget : AppWidgetProvider() {
     companion object {
         const val ACTION_TOGGLE = "com.aamt.schedule.TOGGLE_SEM"
         const val ACTION_REFRESH = "com.aamt.schedule.REFRESH"
+        const val ACTION_SYNC = "com.aamt.schedule.SYNC_NOW"
+        const val ACTION_RENDER = "com.aamt.schedule.RENDER"
+
+        /** Ask the widget to redraw from the saved data (works from any thread / worker). */
+        fun requestRender(ctx: Context) {
+            try { ctx.sendBroadcast(Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_RENDER)) } catch (e: Exception) { }
+        }
         const val ACTION_TAB = "com.aamt.schedule.TAB"
         const val ACTION_DONE = "com.aamt.schedule.DONE"
         const val ACTION_CALSEL = "com.aamt.schedule.CALSEL"
