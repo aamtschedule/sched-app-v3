@@ -183,6 +183,9 @@ class MainActivity : Activity() {
         }
         web.loadUrl("https://aamtschedule.github.io/AAMT_1-3/index.html")
 
+        // FCM topic subscription is immediate once google-services.json is configured.
+        AssignmentMessagingService.subscribeToAssignmentTopic()
+
         // notifications for new tasks / no-class days (Android 13+ asks once)
         Notifier.ensureChannel(this)
         if (Build.VERSION.SDK_INT >= 33 &&

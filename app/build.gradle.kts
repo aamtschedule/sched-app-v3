@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+if (file("src/public/google-services.json").exists() && file("src/admin/google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
 android {
     namespace = "com.aamt.schedule"
     compileSdk = 34
@@ -9,8 +12,8 @@ android {
         applicationId = "com.aamt.schedule"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "4.1"
+        versionCode = 6
+        versionName = "4.2"
     }
     buildFeatures { buildConfig = true }
     flavorDimensions += "edition"
@@ -35,4 +38,6 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.work:work-runtime:2.9.1")
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging-ktx")
 }

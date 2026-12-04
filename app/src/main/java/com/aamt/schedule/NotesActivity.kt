@@ -238,7 +238,7 @@ class NotesActivity : Activity() {
 
     private fun shareText(s: Subj, n: JSONObject): String {
         val sb = StringBuilder()
-        sb.append("📘 ").append(label(s)).append("\n")
+        sb.append(label(s)).append("\n")
         sb.append("AAMT Note: ").append(titleOf(n)).append("\n\n")
         sb.append(n.optString("body").trim()).append("\n\n")
         sb.append("— AAMT Schedule · ").append(s.id)
@@ -250,15 +250,18 @@ class NotesActivity : Activity() {
         i.type = "text/plain"
         i.putExtra(Intent.EXTRA_SUBJECT, subject)
         i.putExtra(Intent.EXTRA_TEXT, text)
-        startActivity(Intent.createChooser(i, "Share note"))
+        i.clipData = android.content.ClipData.newPlainText(subject, text)
+        startActivity(Intent.createChooser(i, "Share note with classmates"))
     }
 
     private fun shareNote(s: Subj, n: JSONObject) {
+        flush()
         if (titleOf(n) == "Untitled note" && n.optString("body").isBlank()) { toast("Nothing to share yet"); return }
         send(shareText(s, n), titleOf(n))
     }
 
     private fun shareAll(s: Subj) {
+        flush()
         val a = notesOf(s.id)
         if (a.length() == 0) { toast("No notes to share"); return }
         val parts = ArrayList<String>()
@@ -546,10 +549,12 @@ class NotesActivity : Activity() {
         t.maxLines = 1
         t.ellipsize = TextUtils.TruncateAt.END
         head.addView(t, lp(0, WRAP, 1f))
-        val share = tv("⤴", 20f, s.color)
-        share.setPadding(dp(14), dp(2), dp(8), dp(2))
-        share.setOnClickListener { shareNote(s, n) }
-        head.addView(share)
+        val share = ImageView(this).apply {
+            setImageResource(R.drawable.ic_share); contentDescription = "Share note"
+            setPadding(dp(12), dp(8), dp(8), dp(8)); setColorFilter(s.color)
+            setOnClickListener { shareNote(s, n) }
+        }
+        head.addView(share, LinearLayout.LayoutParams(dp(42), dp(42)))
         card.addView(head)
         val prev = n.optString("body").replace(Regex("\\s+"), " ").trim()
         if (prev.isNotEmpty() && prev != titleOf(n)) {
@@ -621,14 +626,18 @@ class NotesActivity : Activity() {
         val st = tv("Saved ✓", 11f, DIM)
         saveStatus = st
         bar.addView(st)
-        val sh = tv("⤴", 22f, s.color)
-        sh.setPadding(dp(14), 0, dp(10), dp(2))
-        sh.setOnClickListener { shareNote(s, n) }
-        bar.addView(sh)
-        val del = tv("🗑", 18f, MUTED)
-        del.setPadding(dp(6), 0, dp(6), dp(2))
-        del.setOnClickListener { confirmDelete(s, n) }
-        bar.addView(del)
+        val sh = ImageView(this).apply {
+            setImageResource(R.drawable.ic_share); contentDescription = "Share note"
+            setPadding(dp(10), dp(8), dp(10), dp(8)); setColorFilter(s.color)
+            setOnClickListener { flush(); shareNote(s, n) }
+        }
+        bar.addView(sh, LinearLayout.LayoutParams(dp(42), dp(42)))
+        val del = ImageView(this).apply {
+            setImageResource(R.drawable.ic_delete); contentDescription = "Delete note"
+            setPadding(dp(10), dp(8), dp(10), dp(8)); setColorFilter(MUTED)
+            setOnClickListener { confirmDelete(s, n) }
+        }
+        bar.addView(del, LinearLayout.LayoutParams(dp(42), dp(42)))
         col.addView(bar)
 
         val title = EditText(this)
@@ -664,6 +673,37 @@ class NotesActivity : Activity() {
         body.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         body.setText(n.optString("body"))
         bodyBox = body
+        body.setOnTouchListener { view, event ->
+            if (event.action == android.view.MotionEvent.ACTION_UP) {
+                val edit = view as EditText
+                val y = (event.y + edit.scrollY - edit.totalPaddingTop).toInt().coerceAtLeast(0)
+                val line = edit.layout?.getLineForVertical(y) ?: -1
+                if (line >= 0) {
+                    val start = edit.layout.getLineStart(line)
+                    val end = edit.layout.getLineEnd(line).coerceAtMost(edit.text.length)
+                    val current = edit.text.substring(start, end)
+                    val marker = when {
+                        current.startsWith("☐ ") -> "☐ "
+                        current.startsWith("☑ ") -> "☑ "
+                        current.startsWith("[ ] ") -> "[ ] "
+                        current.startsWith("[x] ", ignoreCase = true) -> "[x] "
+                        else -> ""
+                    }
+                    if (marker.isNotEmpty() && event.x <= dp(52)) {
+                        val replacement = when (marker) {
+                            "☐ " -> "☑ "
+                            "☑ " -> "☐ "
+                            "[ ] " -> "[x] "
+                            else -> "[ ] "
+                        }
+                        edit.text.replace(start, start + marker.length, replacement)
+                        edit.setSelection((start + replacement.length).coerceAtMost(edit.text.length))
+                        return@setOnTouchListener true
+                    }
+                }
+            }
+            false
+        }
         col.addView(body, lp(MATCH, 0, 1f))
 
         val tools = LinearLayout(this)
@@ -671,7 +711,7 @@ class NotesActivity : Activity() {
         tools.gravity = Gravity.CENTER_VERTICAL
         tools.setBackgroundColor(CARD)
         tools.setPadding(dp(10), dp(6), dp(14), dp(6))
-        tools.addView(toolBtn("☐ Checklist") { prefixLine("☐ ") })
+        tools.addView(toolBtn("Checklist") { prefixLine("☐ ") })
         tools.addView(toolBtn("• Bullet") { prefixLine("• ") })
         val cnt = tv("", 11f, DIM)
         cnt.gravity = Gravity.END

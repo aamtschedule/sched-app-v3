@@ -141,17 +141,22 @@ class AlarmSettingsActivity : Activity() {
             override fun onNothingSelected(a: AdapterView<*>?) {}
         }
 
-        val sound = card(root, "SOUND & VIBRATION", "Choose the tone played when a reminder starts")
+        val sound = card(root, "SOUND & VIBRATION", "Choose how your class reminders alert you")
         soundText = text(soundLabel(), 12f, muted)
         sound.addView(soundText)
         val soundRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val sys = action("System sounds") { pickRingtone() }
         val music = action("Choose audio") { pickMusic() }
-        val default = action("Default") { p.edit().putString("alarm_sound_mode", "default").remove("alarm_sound_uri").remove("alarm_sound_name").apply(); soundText.text = soundLabel() }
-        for (v in listOf(sys, music, default)) { val lp = LinearLayout.LayoutParams(0, -2, 1f); lp.marginEnd = dp(5); soundRow.addView(v, lp) }
+        val vibrationOnly = action("Vibration only", true) {
+            p.edit().putString("alarm_sound_mode", "vibration").remove("alarm_sound_uri").remove("alarm_sound_name")
+                .putBoolean("alarm_vibrate", true).apply()
+            soundText.text = soundLabel()
+        }
+        val default = action("Default tone") { p.edit().putString("alarm_sound_mode", "default").remove("alarm_sound_uri").remove("alarm_sound_name").apply(); soundText.text = soundLabel() }
+        for (v in listOf(sys, music, vibrationOnly, default)) { val lp = LinearLayout.LayoutParams(0, -2, 1f); lp.marginEnd = dp(5); soundRow.addView(v, lp) }
         val soundLp = LinearLayout.LayoutParams(-1, -2); soundLp.topMargin = dp(10); sound.addView(soundRow, soundLp)
         val testRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val test = action("Test sound", true) {
+        val test = action("Test alarm", true) {
             sendBroadcast(Intent(this@AlarmSettingsActivity, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_TEST)
                 .putExtra("code", "TEST").putExtra("desc", "Alarm sound test").putExtra("lead", 0))
         }
@@ -217,9 +222,14 @@ class AlarmSettingsActivity : Activity() {
     }
 
     private fun soundLabel(): String {
-        val mode = p.getString("alarm_sound_mode", "default")
+        val mode = p.getString("alarm_sound_mode", "vibration")
         val name = p.getString("alarm_sound_name", "") ?: ""
-        return when (mode) { "ringtone" -> "System sound: ${name.ifEmpty { "Selected" }}"; "custom" -> "Audio file: ${name.ifEmpty { "Selected file" }}"; else -> "System default alarm" }
+        return when (mode) {
+            "vibration" -> "Vibration only · no alarm sound"
+            "ringtone" -> "System sound: ${name.ifEmpty { "Selected" }}"
+            "custom" -> "Audio file: ${name.ifEmpty { "Selected file" }}"
+            else -> "System default alarm tone"
+        }
     }
     private fun pickRingtone() {
         val i = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)

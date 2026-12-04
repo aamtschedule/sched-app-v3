@@ -92,6 +92,11 @@ object Notifier {
         post(ctx, fresh)
     }
 
+    fun postPush(ctx: Context, title: String, body: String) {
+        if (!enabled(ctx)) return
+        post(ctx, listOf(if (body.isBlank()) title else "$title · $body"))
+    }
+
     private fun post(ctx: Context, lines: List<String>) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return

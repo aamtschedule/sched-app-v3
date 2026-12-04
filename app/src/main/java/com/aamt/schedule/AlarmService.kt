@@ -100,7 +100,8 @@ class AlarmService : Service() {
 
     private fun startSound() {
         val p = getSharedPreferences("prefs", Context.MODE_PRIVATE)
-        val mode = p.getString("alarm_sound_mode", "default") ?: "default"
+        val mode = p.getString("alarm_sound_mode", "vibration") ?: "vibration"
+        if (mode == "vibration") return
         val s = p.getString("alarm_sound_uri", "") ?: ""
         val uri = if ((mode == "ringtone" || mode == "custom") && s.isNotEmpty()) Uri.parse(s) else defaultUri()
         try { play(uri) } catch (e: Exception) {
