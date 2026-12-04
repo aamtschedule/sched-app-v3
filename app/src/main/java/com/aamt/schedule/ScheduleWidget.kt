@@ -1,121 +1,267 @@
 package com.aamt.schedule
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.os.Build
 import android.view.View
 import android.widget.RemoteViews
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
 class ScheduleWidget : AppWidgetProvider() {
 
-    private data class Cls(val id: String, val room: String, val color: Int, val start: Int, val end: Int)
-
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        ids.forEach { render(context, manager, it) }
+        renderAll(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
+        val p = context.getSharedPreferences("prefs", Context.MODE_PRIVATE)
         when (intent.action) {
             ACTION_TOGGLE -> {
-                val p = context.getSharedPreferences("prefs", Context.MODE_PRIVATE)
                 p.edit().putInt("sem", if (p.getInt("sem", 2) == 2) 1 else 2).apply()
-                refreshAll(context)
+                renderAll(context)
             }
-            Intent.ACTION_DATE_CHANGED, Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED ->
-                refreshAll(context)
+            ACTION_TAB -> {
+                p.edit().putInt("tab", intent.getIntExtra("tab", 0)).apply()
+                renderAll(context)
+            }
+            ACTION_DONE -> {
+                val id = intent.getStringExtra("id") ?: return
+                val set = HashSet<String>(p.getStringSet("done", emptySet<String>()) ?: emptySet<String>())
+                set.add(id)
+                p.edit().putStringSet("done", set).apply()
+                renderAll(context)
+            }
+            AppWidgetManager.ACTION_APPWIDGET_UPDATE,
+            AppWidgetManager.ACTION_APPWIDGET_ENABLED,
+            ACTION_REFRESH,
+            Intent.ACTION_DATE_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED -> {
+                renderAll(context)                       // show cached data right away
+                val pending = goAsync()
+                Thread {
+                    try { if (ScheduleRepo.fetchAll(context)) renderAll(context) }   // then refresh from live data
+                    catch (e: Exception) { }
+                    finally { pending.finish() }
+                }.start()
+            }
         }
     }
 
-    private fun refreshAll(ctx: Context) {
+    private fun renderAll(ctx: Context) {
         val mgr = AppWidgetManager.getInstance(ctx)
         val ids = mgr.getAppWidgetIds(ComponentName(ctx, ScheduleWidget::class.java))
-        ids.forEach { render(ctx, mgr, it) }
-    }
-
-    private fun loadClasses(ctx: Context, sem: Int, dayKey: String): List<Cls> {
-        val text = ctx.assets.open("schedule.json").bufferedReader().use { it.readText() }
-        val courses = JSONObject(text).getJSONObject(sem.toString()).getJSONArray("courses")
-        val out = ArrayList<Cls>()
-        for (i in 0 until courses.length()) {
-            val c = courses.getJSONObject(i)
-            val days = c.getJSONArray("days")
-            var today = false
-            for (d in 0 until days.length()) if (days.getString(d) == dayKey) today = true
-            if (!today) continue
-            val color = try { Color.parseColor(c.optString("color", "#2563eb")) } catch (e: Exception) { Color.parseColor("#2563eb") }
-            out.add(Cls(c.optString("id"), c.optString("room"), color,
-                c.getInt("startH") * 60 + c.getInt("startM"), c.getInt("endH") * 60 + c.getInt("endM")))
-        }
-        return out.sortedBy { it.start }
-    }
-
-    private fun range(s: Int, e: Int): String {
-        fun hm(m: Int): String {
-            val h = m / 60
-            val h12 = if (h % 12 == 0) 12 else h % 12
-            return String.format(Locale.US, "%d:%02d", h12, m % 60)
-        }
-        fun ap(m: Int) = if (m / 60 >= 12) "PM" else "AM"
-        return if (ap(s) == ap(e)) "${hm(s)}–${hm(e)} ${ap(e)}" else "${hm(s)} ${ap(s)}–${hm(e)} ${ap(e)}"
-    }
-
-    private fun render(ctx: Context, mgr: AppWidgetManager, widgetId: Int) {
-        val sem = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE).getInt("sem", 2)
-        val views = RemoteViews(ctx.packageName, R.layout.widget_schedule)
+        if (ids.isEmpty()) return
         val now = Calendar.getInstance()
-        val dayKey = DAYS[now.get(Calendar.DAY_OF_WEEK) - 1]
+        val today = try { ScheduleRepo.today(ctx, sem(ctx), now) } catch (e: Exception) { Today(emptyList(), null) }
+        mgr.updateAppWidget(ids, build(ctx, today, now))
+        scheduleNext(ctx, today, now)
+    }
+
+    private fun sem(ctx: Context) = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE).getInt("sem", 2)
+
+    private fun fmt12(m: Int): String {
+        val h = m / 60
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        return String.format(Locale.US, "%d:%02d %s", h12, m % 60, if (h >= 12) "PM" else "AM")
+    }
+
+    private fun words(t: Int): String {
+        val h = t / 60
+        val m = t % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            m > 0 -> "${m}m"
+            else -> "<1m"
+        }
+    }
+
+    private fun rid(ctx: Context, name: String) = ctx.resources.getIdentifier(name, "id", ctx.packageName)
+
+    private fun build(ctx: Context, t: Today, now: Calendar): RemoteViews {
+        val prefs = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+        val sem = sem(ctx)
+        val tab = prefs.getInt("tab", 0).coerceIn(0, 2)
+        val v = RemoteViews(ctx.packageName, R.layout.widget_schedule)
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
 
-        views.setTextViewText(R.id.title, SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(now.time))
-        views.setTextViewText(R.id.sem, "Sem $sem")
+        // ---- header (the clock itself is a live TextClock) ----
+        v.setTextViewText(R.id.date, SimpleDateFormat("EEEE · MMM d, yyyy", Locale.getDefault()).format(now.time).uppercase())
+        v.setTextViewText(R.id.sem, if (sem == 1) "1st Sem" else "2nd Sem")
 
-        val all = try { loadClasses(ctx, sem, dayKey) } catch (e: Exception) { emptyList() }
-        val upcoming = all.filter { it.end > nowMin }.take(ROWS.size)
+        val current = t.classes.firstOrNull { nowMin >= it.start && nowMin < it.end }
+        val upcoming = t.classes.filter { it.start > nowMin }
+        val next = upcoming.firstOrNull()
 
-        for (i in ROWS.indices) {
-            if (i < upcoming.size) {
-                val c = upcoming[i]
-                val live = nowMin >= c.start
-                views.setViewVisibility(ROWS[i], View.VISIBLE)
-                views.setInt(BARS[i], "setBackgroundColor", c.color)
-                views.setTextViewText(TEXTS[i],
-                    (if (live) "NOW  " else "") + range(c.start, c.end) + "  " + c.id +
-                        (if (c.room.isNotEmpty()) " · " + c.room else ""))
-            } else {
-                views.setViewVisibility(ROWS[i], View.GONE)
+        // ---- next class line ----
+        when {
+            t.closure != null -> {
+                v.setTextViewText(R.id.nextLine, "NO CLASSES · " + t.closure.uppercase())
+                v.setTextColor(R.id.nextLine, Color.parseColor("#9FB0CF"))
+            }
+            next != null -> {
+                v.setTextViewText(R.id.nextLine,
+                    "NEXT  ${next.id} · ${fmt12(next.start)} · in ${words(next.start - nowMin)}")
+                v.setTextColor(R.id.nextLine, next.color)
+            }
+            current != null -> {
+                v.setTextViewText(R.id.nextLine, "LAST CLASS OF THE DAY · ends in ${words(current.end - nowMin)}")
+                v.setTextColor(R.id.nextLine, current.color)
+            }
+            else -> {
+                v.setTextViewText(R.id.nextLine, if (t.classes.isEmpty()) "NO CLASSES TODAY" else "NO MORE CLASSES TODAY")
+                v.setTextColor(R.id.nextLine, Color.parseColor("#9FB0CF"))
             }
         }
-        if (upcoming.isEmpty()) {
-            views.setViewVisibility(R.id.empty, View.VISIBLE)
-            views.setTextViewText(R.id.empty, if (all.isEmpty()) "No classes today" else "All classes done for today")
-        } else {
-            views.setViewVisibility(R.id.empty, View.GONE)
+
+        // ---- data for the other tabs ----
+        val done = HashSet<String>(prefs.getStringSet("done", emptySet<String>()) ?: emptySet<String>())
+        val tasks = try { ScheduleRepo.tasks(ctx, sem, now, done) } catch (e: Exception) { emptyList() }
+        val exams = try { ScheduleRepo.exams(ctx, sem, now) } catch (e: Exception) { emptyList() }
+        val pending = tasks.count { !it.isEvent }
+
+        // ---- tab bar ----
+        val tabIds = intArrayOf(R.id.tabToday, R.id.tabTasks, R.id.tabExams)
+        v.setTextViewText(R.id.tabTasks, if (pending > 0) "TASKS ($pending)" else "TASKS")
+        v.setTextViewText(R.id.tabExams, if (exams.isNotEmpty()) "EXAMS (${exams.size})" else "EXAMS")
+        for (i in 0..2) {
+            v.setInt(tabIds[i], "setBackgroundResource", if (i == tab) R.drawable.tab_on else R.drawable.tab_off)
+            v.setTextColor(tabIds[i], Color.parseColor(if (i == tab) "#0F1D38" else "#9FB0CF"))
+            v.setOnClickPendingIntent(tabIds[i], PendingIntent.getBroadcast(ctx, 10 + i,
+                Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_TAB).putExtra("tab", i), flags))
+        }
+        v.setViewVisibility(R.id.paneToday, if (tab == 0) View.VISIBLE else View.GONE)
+        v.setViewVisibility(R.id.paneTasks, if (tab == 1) View.VISIBLE else View.GONE)
+        v.setViewVisibility(R.id.paneExams, if (tab == 2) View.VISIBLE else View.GONE)
+
+        // ======== TODAY pane ========
+        val exam = try { ScheduleRepo.nextExam(ctx, sem, now) } catch (e: Exception) { null }
+        if (exam != null) {
+            v.setViewVisibility(R.id.examBar, View.VISIBLE)
+            v.setTextViewText(R.id.examPhase, exam.phase)
+            v.setTextViewText(R.id.examName, exam.name)
+            v.setTextViewText(R.id.examTime, exam.remaining)
+        } else v.setViewVisibility(R.id.examBar, View.GONE)
+
+        if (t.closure == null && current != null) {
+            v.setViewVisibility(R.id.nowCard, View.VISIBLE)
+            v.setTextViewText(R.id.nowLabel, "NOW · ${words(current.end - nowMin).uppercase()} LEFT")
+            v.setTextViewText(R.id.nowCode, current.id)
+            v.setTextViewText(R.id.nowDesc, current.desc + (if (current.prof.isNotEmpty()) " · " + current.prof else ""))
+            v.setTextViewText(R.id.nowTime, fmt12(current.start) + "\n– " + fmt12(current.end))
+            for (id in intArrayOf(R.id.nowLabel, R.id.nowCode, R.id.nowDesc, R.id.nowTime)) v.setTextColor(id, current.color)
+            val pct = ((nowMin - current.start) * 100 / (current.end - current.start).coerceAtLeast(1)).coerceIn(0, 100)
+            v.setProgressBar(R.id.nowProgress, 100, pct, false)
+            if (Build.VERSION.SDK_INT >= 31)
+                v.setColorStateList(R.id.nowProgress, "setProgressTintList", ColorStateList.valueOf(current.color))
+        } else v.setViewVisibility(R.id.nowCard, View.GONE)
+
+        if (t.closure != null || (current == null && upcoming.isEmpty())) {
+            v.setViewVisibility(R.id.notice, View.VISIBLE)
+            v.setTextViewText(R.id.notice,
+                if (t.closure != null) "Classes are suspended today" else if (t.classes.isEmpty()) "No classes today" else "All classes done for today")
+        } else v.setViewVisibility(R.id.notice, View.GONE)
+
+        val shown = if (t.closure == null) upcoming.take(4) else emptyList()
+        for (i in 1..4) {
+            val card = rid(ctx, "card$i")
+            if (i <= shown.size) {
+                val c = shown[i - 1]
+                v.setViewVisibility(card, View.VISIBLE)
+                v.setInt(rid(ctx, "bar$i"), "setBackgroundColor", c.color)
+                v.setTextViewText(rid(ctx, "code$i"), c.id)
+                v.setTextColor(rid(ctx, "code$i"), c.color)
+                v.setTextViewText(rid(ctx, "desc$i"), c.desc)
+                v.setTextViewText(rid(ctx, "meta$i"), listOf(c.room, c.prof).filter { it.isNotEmpty() }.joinToString(" · "))
+                v.setTextViewText(rid(ctx, "time$i"), fmt12(c.start) + "\n– " + fmt12(c.end))
+            } else v.setViewVisibility(card, View.GONE)
         }
 
-        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        views.setOnClickPendingIntent(R.id.root,
+        // ======== TASKS pane ========
+        val taskRows = tasks.take(6)
+        if (taskRows.isEmpty()) {
+            v.setViewVisibility(R.id.tasksEmpty, View.VISIBLE)
+            v.setTextViewText(R.id.tasksEmpty, "No pending tasks or events")
+            v.setViewVisibility(R.id.tasksHint, View.GONE)
+        } else {
+            v.setViewVisibility(R.id.tasksEmpty, View.GONE)
+            v.setViewVisibility(R.id.tasksHint, View.VISIBLE)
+        }
+        for (i in 1..6) {
+            val row = rid(ctx, "trow$i")
+            if (i <= taskRows.size) {
+                val x = taskRows[i - 1]
+                v.setViewVisibility(row, View.VISIBLE)
+                v.setInt(rid(ctx, "tbar$i"), "setBackgroundColor", x.color)
+                v.setTextViewText(rid(ctx, "ttitle$i"), x.title)
+                v.setTextViewText(rid(ctx, "tsub$i"), x.sub)
+                v.setTextViewText(rid(ctx, "tchip$i"), x.chip)
+                v.setTextColor(rid(ctx, "tchip$i"), x.chipColor)
+                if (!x.isEvent) {
+                    v.setOnClickPendingIntent(row, PendingIntent.getBroadcast(ctx, 100 + i,
+                        Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_DONE).putExtra("id", x.id), flags))
+                }
+            } else v.setViewVisibility(row, View.GONE)
+        }
+
+        // ======== EXAMS pane ========
+        val examRows = exams.take(5)
+        v.setViewVisibility(R.id.examsEmpty, if (examRows.isEmpty()) View.VISIBLE else View.GONE)
+        for (i in 1..5) {
+            val row = rid(ctx, "erow$i")
+            if (i <= examRows.size) {
+                val x = examRows[i - 1]
+                v.setViewVisibility(row, View.VISIBLE)
+                v.setInt(rid(ctx, "ebar$i"), "setBackgroundColor", x.color)
+                v.setTextViewText(rid(ctx, "etitle$i"), x.title)
+                v.setTextViewText(rid(ctx, "esub$i"), x.sub)
+                v.setTextViewText(rid(ctx, "etime$i"), x.remaining)
+            } else v.setViewVisibility(row, View.GONE)
+        }
+
+        v.setOnClickPendingIntent(R.id.root,
             PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), flags))
-        views.setOnClickPendingIntent(R.id.sem,
+        v.setOnClickPendingIntent(R.id.sem,
             PendingIntent.getBroadcast(ctx, 1,
                 Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_TOGGLE), flags))
+        return v
+    }
 
-        mgr.updateAppWidget(widgetId, views)
+    /** Wake the widget at the next class start/end (or in 15 minutes) so "NOW" stays accurate. */
+    private fun scheduleNext(ctx: Context, t: Today, now: Calendar) {
+        try {
+            val midnight = (now.clone() as Calendar).apply {
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            var next = now.timeInMillis + 15 * 60 * 1000L
+            for (c in t.classes) for (b in intArrayOf(c.start, c.end)) {
+                val at = midnight + b * 60000L + 1000L
+                if (at > now.timeInMillis && at < next) next = at
+            }
+            val pi = PendingIntent.getBroadcast(ctx, 2,
+                Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_REFRESH),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
+                .setAndAllowWhileIdle(AlarmManager.RTC, next, pi)
+        } catch (e: Exception) { }
     }
 
     companion object {
         const val ACTION_TOGGLE = "com.aamt.schedule.TOGGLE_SEM"
-        private val DAYS = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
-        private val ROWS = intArrayOf(R.id.row1, R.id.row2, R.id.row3, R.id.row4, R.id.row5, R.id.row6)
-        private val BARS = intArrayOf(R.id.bar1, R.id.bar2, R.id.bar3, R.id.bar4, R.id.bar5, R.id.bar6)
-        private val TEXTS = intArrayOf(R.id.txt1, R.id.txt2, R.id.txt3, R.id.txt4, R.id.txt5, R.id.txt6)
+        const val ACTION_REFRESH = "com.aamt.schedule.REFRESH"
+        const val ACTION_TAB = "com.aamt.schedule.TAB"
+        const val ACTION_DONE = "com.aamt.schedule.DONE"
     }
 }
