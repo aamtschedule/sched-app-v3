@@ -9,8 +9,22 @@ android {
         applicationId = "com.aamt.schedule"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
+    }
+    buildFeatures { buildConfig = true }
+    flavorDimensions += "edition"
+    productFlavors {
+        create("public") {
+            dimension = "edition"
+            buildConfigField("boolean", "ADMIN", "false")
+        }
+        create("admin") {
+            dimension = "edition"
+            applicationIdSuffix = ".admin"
+            versionNameSuffix = "-admin"
+            buildConfigField("boolean", "ADMIN", "true")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -1,4 +1,4 @@
-name: Build APK
+name: Build APKs
 on:
   push:
     branches: [main, master]
@@ -20,8 +20,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
-      - run: gradle assembleDebug --no-daemon
+      - run: gradle assemblePublicDebug assembleAdminDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: AAMT-Schedule-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: AAMT-Schedule-PUBLIC-APK
+          path: app/build/outputs/apk/public/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AAMT-Schedule-ADMIN-APK
+          path: app/build/outputs/apk/admin/debug/*.apk

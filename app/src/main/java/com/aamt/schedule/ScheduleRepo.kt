@@ -351,4 +351,93 @@ object ScheduleRepo {
             ExamRow(firstNonEmpty(e.s("name"), "$phase Examination"), phase.uppercase(Locale.US) + " · " + whenText, rem, col)
         }
     }
+
+    // ---------- calendar tab ----------
+    class Marks(val items: Set<String>, val exams: Set<String>)
+
+    fun calOf(dk: String): Calendar {
+        val p = dk.split("-")
+        val c = Calendar.getInstance()
+        c.set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt(), 12, 0, 0)
+        return c
+    }
+
+    private fun clock12(m: Int): String {
+        val h = m / 60
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        return String.format(Locale.US, "%d:%02d %s", h12, m % 60, if (h >= 12) "PM" else "AM")
+    }
+
+    private fun otherSemIds(ctx: Context, sem: Int): Set<String> {
+        val out = HashSet<String>()
+        try {
+            val data = JSONObject(ctx.assets.open("schedule.json").bufferedReader().use { it.readText() })
+            val oc = data.getJSONObject(if (sem == 1) "2" else "1").getJSONArray("courses")
+            for (i in 0 until oc.length()) out.add(oc.getJSONObject(i).getString("id"))
+        } catch (e: Exception) { }
+        return out
+    }
+
+    fun marks(ctx: Context, sem: Int, done: Set<String>): Marks {
+        val other = otherSemIds(ctx, sem)
+        val items = HashSet<String>()
+        val exams = HashSet<String>()
+        val events = arr(ctx, "events")
+        for (i in 0 until events.length()) {
+            val e = events.getJSONObject(i)
+            val sid = e.s("subjectId")
+            if (sid.isNotEmpty() && other.contains(sid)) continue
+            if (e.s("type") == "event") { if (e.s("eventDate").isNotEmpty()) items.add(e.s("eventDate")) }
+            else if (e.s("deadline").isNotEmpty() && !done.contains(e.s("id"))) items.add(e.s("deadline"))
+        }
+        val ex = arr(ctx, "examDates")
+        for (i in 0 until ex.length()) {
+            val e = ex.getJSONObject(i)
+            val semV = e.s("semester")
+            if (semV.isNotEmpty() && semV.toIntOrNull() != sem) continue
+            if (e.s("date").isNotEmpty()) exams.add(e.s("date"))
+        }
+        return Marks(items, exams)
+    }
+
+    /** Map of date -> closure reason for the given dates. */
+    fun closureMap(ctx: Context, dks: List<String>): Map<String, String> {
+        val cl = arr(ctx, "dayClosures")
+        val out = HashMap<String, String>()
+        for (dk in dks) for (i in 0 until cl.length()) {
+            val x = cl.getJSONObject(i)
+            if (closureApplies(x, dk)) { out[dk] = firstNonEmpty(x.s("reason"), "No classes"); break }
+        }
+        return out
+    }
+
+    /** Everything happening on one date: classes, due tasks, events, exams. */
+    fun dayLines(ctx: Context, sem: Int, cal: Calendar, done: Set<String>): List<String> {
+        val out = ArrayList<String>()
+        val dk = dateKey(cal)
+        val t = today(ctx, sem, cal)
+        if (t.closure != null) out.add("No classes · " + t.closure)
+        else for (c in t.classes) out.add(clock12(c.start) + "  " + c.id + (if (c.room.isNotEmpty()) " · " + c.room else ""))
+        val other = otherSemIds(ctx, sem)
+        val events = arr(ctx, "events")
+        for (i in 0 until events.length()) {
+            val e = events.getJSONObject(i)
+            val sid = e.s("subjectId")
+            if (sid.isNotEmpty() && other.contains(sid)) continue
+            val name = firstNonEmpty(e.s("name"), "Untitled")
+            if (e.s("type") == "event") { if (e.s("eventDate") == dk) out.add("Event: $name") }
+            else if (e.s("deadline") == dk && !done.contains(e.s("id")))
+                out.add("Due: $name" + (if (sid.isNotEmpty()) " ($sid)" else ""))
+        }
+        val ex = arr(ctx, "examDates")
+        for (i in 0 until ex.length()) {
+            val e = ex.getJSONObject(i)
+            if (e.s("date") != dk) continue
+            val semV = e.s("semester")
+            if (semV.isNotEmpty() && semV.toIntOrNull() != sem) continue
+            out.add("Exam: " + firstNonEmpty(e.s("name"), firstNonEmpty(e.s("examType"), "Exam")) + " · " + firstNonEmpty(e.s("time"), "08:00"))
+        }
+        if (out.isEmpty()) out.add("Nothing scheduled")
+        return out
+    }
 }

@@ -34,6 +34,16 @@ class ScheduleWidget : AppWidgetProvider() {
                 p.edit().putInt("tab", intent.getIntExtra("tab", 0)).apply()
                 renderAll(context)
             }
+            ACTION_CALSEL -> {
+                p.edit().putString("calSel", intent.getStringExtra("dk") ?: ScheduleRepo.dateKey(Calendar.getInstance())).apply()
+                renderAll(context)
+            }
+            ACTION_CALNAV -> {
+                val d = intent.getIntExtra("delta", 0)
+                if (d == 0) p.edit().putInt("calOff", 0).putString("calSel", ScheduleRepo.dateKey(Calendar.getInstance())).apply()
+                else p.edit().putInt("calOff", p.getInt("calOff", 0) + d).apply()
+                renderAll(context)
+            }
             ACTION_DONE -> {
                 val id = intent.getStringExtra("id") ?: return
                 val set = HashSet<String>(p.getStringSet("done", emptySet<String>()) ?: emptySet<String>())
@@ -92,7 +102,7 @@ class ScheduleWidget : AppWidgetProvider() {
     private fun build(ctx: Context, t: Today, now: Calendar): RemoteViews {
         val prefs = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
         val sem = sem(ctx)
-        val tab = prefs.getInt("tab", 0).coerceIn(0, 2)
+        val tab = prefs.getInt("tab", 0).coerceIn(0, 3)
         val v = RemoteViews(ctx.packageName, R.layout.widget_schedule)
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
@@ -133,10 +143,10 @@ class ScheduleWidget : AppWidgetProvider() {
         val pending = tasks.count { !it.isEvent }
 
         // ---- tab bar ----
-        val tabIds = intArrayOf(R.id.tabToday, R.id.tabTasks, R.id.tabExams)
+        val tabIds = intArrayOf(R.id.tabToday, R.id.tabTasks, R.id.tabExams, R.id.tabCal)
         v.setTextViewText(R.id.tabTasks, if (pending > 0) "TASKS ($pending)" else "TASKS")
         v.setTextViewText(R.id.tabExams, if (exams.isNotEmpty()) "EXAMS (${exams.size})" else "EXAMS")
-        for (i in 0..2) {
+        for (i in 0..3) {
             v.setInt(tabIds[i], "setBackgroundResource", if (i == tab) R.drawable.tab_on else R.drawable.tab_off)
             v.setTextColor(tabIds[i], Color.parseColor(if (i == tab) "#0F1D38" else "#9FB0CF"))
             v.setOnClickPendingIntent(tabIds[i], PendingIntent.getBroadcast(ctx, 10 + i,
@@ -145,6 +155,8 @@ class ScheduleWidget : AppWidgetProvider() {
         v.setViewVisibility(R.id.paneToday, if (tab == 0) View.VISIBLE else View.GONE)
         v.setViewVisibility(R.id.paneTasks, if (tab == 1) View.VISIBLE else View.GONE)
         v.setViewVisibility(R.id.paneExams, if (tab == 2) View.VISIBLE else View.GONE)
+        v.setViewVisibility(R.id.paneCal, if (tab == 3) View.VISIBLE else View.GONE)
+        v.setViewVisibility(R.id.nextLine, if (tab == 3) View.GONE else View.VISIBLE)
 
         // ======== TODAY pane ========
         val exam = try { ScheduleRepo.nextExam(ctx, sem, now) } catch (e: Exception) { null }
@@ -239,6 +251,65 @@ class ScheduleWidget : AppWidgetProvider() {
             } else v.setViewVisibility(row, View.GONE)
         }
 
+        // ======== CALENDAR pane ========
+        if (tab == 3) {
+            val calOff = prefs.getInt("calOff", 0)
+            val view = Calendar.getInstance()
+            view.set(Calendar.DAY_OF_MONTH, 1)
+            view.add(Calendar.MONTH, calOff)
+            v.setTextViewText(R.id.calTitle, SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(view.time))
+            val lead = view.get(Calendar.DAY_OF_WEEK) - 1
+            val cells = ArrayList<Calendar>()
+            val dks = ArrayList<String>()
+            for (n in 0 until 42) {
+                val d = view.clone() as Calendar
+                d.add(Calendar.DAY_OF_MONTH, n - lead)
+                cells.add(d)
+                dks.add(ScheduleRepo.dateKey(d))
+            }
+            val marks = ScheduleRepo.marks(ctx, sem, done)
+            val closed = ScheduleRepo.closureMap(ctx, dks)
+            val todayKey = ScheduleRepo.dateKey(now)
+            val selKey = prefs.getString("calSel", todayKey) ?: todayKey
+            for (n in 0 until 42) {
+                val id = rid(ctx, "day${n + 1}")
+                val d = cells[n]
+                val dk = dks[n]
+                val inMonth = d.get(Calendar.MONTH) == view.get(Calendar.MONTH)
+                v.setTextViewText(id, d.get(Calendar.DAY_OF_MONTH).toString())
+                val bg = when {
+                    dk == todayKey -> R.drawable.cal_today
+                    dk == selKey -> R.drawable.cal_sel
+                    closed.containsKey(dk) -> R.drawable.cal_closed
+                    marks.exams.contains(dk) -> R.drawable.cal_exam
+                    marks.items.contains(dk) -> R.drawable.cal_item
+                    else -> R.drawable.cal_none
+                }
+                v.setInt(id, "setBackgroundResource", bg)
+                v.setTextColor(id, Color.parseColor(when {
+                    dk == todayKey -> "#0F1D38"
+                    inMonth -> "#FFFFFF"
+                    else -> "#4A5A7A"
+                }))
+                v.setOnClickPendingIntent(id, PendingIntent.getBroadcast(ctx, 200 + n,
+                    Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_CALSEL).putExtra("dk", dk), flags))
+            }
+            v.setOnClickPendingIntent(R.id.calPrev, PendingIntent.getBroadcast(ctx, 30,
+                Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_CALNAV).putExtra("delta", -1), flags))
+            v.setOnClickPendingIntent(R.id.calNext, PendingIntent.getBroadcast(ctx, 31,
+                Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_CALNAV).putExtra("delta", 1), flags))
+            v.setOnClickPendingIntent(R.id.calTitle, PendingIntent.getBroadcast(ctx, 32,
+                Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_CALNAV).putExtra("delta", 0), flags))
+            val sel = try { ScheduleRepo.calOf(selKey) } catch (e: Exception) { now }
+            val lines = try { ScheduleRepo.dayLines(ctx, sem, sel, done) } catch (e: Exception) { listOf("Nothing scheduled") }
+            v.setTextViewText(R.id.calDetail,
+                SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(sel.time).uppercase() + "\n" + lines.joinToString("\n"))
+        }
+
+        // notes button: opens the notes screen on the current (or next) class's subject
+        v.setOnClickPendingIntent(R.id.notesBtn, PendingIntent.getActivity(ctx, 3,
+            Intent(ctx, NotesActivity::class.java).putExtra("subject", (current ?: next)?.id ?: ""), flags))
+
         v.setOnClickPendingIntent(R.id.root,
             PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), flags))
         v.setOnClickPendingIntent(R.id.sem,
@@ -271,5 +342,7 @@ class ScheduleWidget : AppWidgetProvider() {
         const val ACTION_REFRESH = "com.aamt.schedule.REFRESH"
         const val ACTION_TAB = "com.aamt.schedule.TAB"
         const val ACTION_DONE = "com.aamt.schedule.DONE"
+        const val ACTION_CALSEL = "com.aamt.schedule.CALSEL"
+        const val ACTION_CALNAV = "com.aamt.schedule.CALNAV"
     }
 }
