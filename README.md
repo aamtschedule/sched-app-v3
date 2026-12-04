@@ -22,3 +22,11 @@ the matching subject, or copy it and use menu -> "Paste a shared note".
 ## Notifications
 When a refresh finds a new assignment, event, exam, no-class day or cancelled class you get one notification.
 Android 13+ asks for permission the first time the app opens.
+
+
+## Automatic assignment updates (v4.1)
+- The open app checks Firebase every 5 minutes and refreshes the website view when a new assignment ID appears.
+- A chained inexact AlarmManager refresh requests a check every 5 minutes while the app is closed; Android may defer it in Doze or battery saver.
+- WorkManager remains as a 15-minute-or-longer background fallback (Android platform minimum).
+- Successful background refreshes run the existing new-item notification check and redraw the home-screen widget.
+- Truly immediate updates require Firebase Cloud Messaging triggered by a Firestore write; periodic polling cannot guarantee delivery while the app is closed.

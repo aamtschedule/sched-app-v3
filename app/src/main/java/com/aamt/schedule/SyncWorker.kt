@@ -25,11 +25,16 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             p.edit().putBoolean("syncing", true).apply()
             ScheduleWidget.requestRender(ctx)
             var ok = false
+            val oldAssignmentIds = assignmentIds(ctx)
             try {
                 ok = ScheduleRepo.fetchAll(ctx)
                 if (ok) {
-                    try { Notifier.check(ctx) } catch (e: Exception) { }
-                    try { AlarmScheduler.reschedule(ctx) } catch (e: Exception) { }
+                    try { Notifier.check(ctx) } catch (_: Exception) { }
+                    try { AlarmScheduler.reschedule(ctx) } catch (_: Exception) { }
+                    val newAssignmentIds = assignmentIds(ctx)
+                    if (oldAssignmentIds.isNotEmpty() && newAssignmentIds.any { it !in oldAssignmentIds }) {
+                        ctx.sendBroadcast(android.content.Intent(MainActivity.ACTION_ASSIGNMENTS_UPDATED).setPackage(ctx.packageName))
+                    }
                 }
             } catch (e: Exception) {
             } finally {
@@ -39,7 +44,20 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             return ok
         }
 
-        /** Keeps the app and widget fresh even when the app is closed (Android's minimum is 15 min). */
+        private fun assignmentIds(ctx: Context): Set<String> {
+            val rows = ScheduleRepo.rows(ctx, "events")
+            val ids = HashSet<String>()
+            for (i in 0 until rows.length()) {
+                val item = rows.optJSONObject(i) ?: continue
+                if (item.optString("type") == "assignment") {
+                    val id = item.optString("id")
+                    if (id.isNotBlank()) ids.add(id)
+                }
+            }
+            return ids
+        }
+
+        /** Background fallback. Android WorkManager periodic work cannot be scheduled below 15 minutes. */
         fun enqueue(ctx: Context) {
             try {
                 val req = PeriodicWorkRequest.Builder(SyncWorker::class.java, 15, TimeUnit.MINUTES)

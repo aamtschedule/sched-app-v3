@@ -139,14 +139,14 @@ object AlarmScheduler {
             "${f.cls.id} · class at ${fmt12(f.cls.start)} · rings $whenText").apply()
     }
 
-    /** Re-downloads the schedule every few hours so alarms follow room/time changes. */
+    /** Requests a five-minute background refresh; Android may defer it during Doze/battery saving. */
     fun scheduleRefresh(ctx: Context) {
         try {
             val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = PendingIntent.getBroadcast(ctx, REQ_REFRESH,
                 Intent(ctx, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_REFRESH_DATA),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 4 * 3600 * 1000L, pi)
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 5 * 60 * 1000L, pi)
         } catch (e: Exception) { }
     }
 }

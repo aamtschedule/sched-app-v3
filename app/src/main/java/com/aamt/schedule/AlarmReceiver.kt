@@ -31,8 +31,8 @@ class AlarmReceiver : BroadcastReceiver() {
             ACTION_REFRESH_DATA -> {
                 val pending = goAsync()
                 Thread {
-                    try { ScheduleRepo.fetchAll(ctx); AlarmScheduler.reschedule(ctx) }
-                    catch (e: Exception) { }
+                    try { SyncWorker.runNow(ctx) }
+                    catch (_: Exception) { }
                     finally { AlarmScheduler.scheduleRefresh(ctx); pending.finish() }
                 }.start()
             }

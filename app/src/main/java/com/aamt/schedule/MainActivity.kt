@@ -10,6 +10,11 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.view.Gravity
 import android.view.View
 import android.webkit.JavascriptInterface
@@ -74,19 +79,61 @@ class MainActivity : Activity() {
     }
 
     private var lastSync = 0L
+    private val refreshHandler = Handler(Looper.getMainLooper())
+    private val foregroundRefreshInterval = 5 * 60 * 1000L
+    private val assignmentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_ASSIGNMENTS_UPDATED && ::web.isInitialized) {
+                // A new assignment arrived: reload the website view so its task list is current.
+                web.reload()
+            }
+        }
+    }
+    private var receiverRegistered = false
+    private val foregroundRefresh = object : Runnable {
+        override fun run() {
+            syncSoon()
+            refreshHandler.postDelayed(this, foregroundRefreshInterval)
+        }
+    }
 
-    /** Pull the newest data (throttled), so the widget, alarms and notifications stay current. */
-    private fun syncSoon() {
+    /** Pull newest data; foreground polling is every five minutes while this screen is visible. */
+    private fun syncSoon(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - lastSync < 60000L) return
+        if (!force && now - lastSync < foregroundRefreshInterval) return
         lastSync = now
         val app = applicationContext
-        Thread { try { SyncWorker.runNow(app) } catch (e: Exception) { } }.start()
+        Thread { try { SyncWorker.runNow(app) } catch (_: Exception) { } }.start()
     }
 
     override fun onStart() {
         super.onStart()
         syncSoon()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!receiverRegistered) {
+            val filter = IntentFilter(ACTION_ASSIGNMENTS_UPDATED)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(assignmentReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(assignmentReceiver, filter)
+            receiverRegistered = true
+        }
+        refreshHandler.removeCallbacks(foregroundRefresh)
+        refreshHandler.postDelayed(foregroundRefresh, foregroundRefreshInterval)
+    }
+
+    override fun onPause() {
+        refreshHandler.removeCallbacks(foregroundRefresh)
+        if (receiverRegistered) {
+            try { unregisterReceiver(assignmentReceiver) } catch (_: Exception) { }
+            receiverRegistered = false
+        }
+        super.onPause()
+    }
+
+    companion object {
+        const val ACTION_ASSIGNMENTS_UPDATED = "com.aamt.schedule.ASSIGNMENTS_UPDATED"
     }
 
     inner class Bridge {
@@ -143,7 +190,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 11)
         }
 
-        // background refresh every ~15 min + alarms in step with the latest schedule
+        // Background fallback (15-minute Android WorkManager minimum) plus a five-minute inexact refresh alarm.
         SyncWorker.enqueue(applicationContext)
         val app = applicationContext
         Thread { try { AlarmScheduler.scheduleRefresh(app) } catch (e: Exception) { } }.start()
