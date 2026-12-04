@@ -68,9 +68,9 @@ class AlarmService : Service() {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         val title = when {
-            code == "TEST" -> "⏰ Test alarm"
-            lead == 0 -> "⏰ $code starts now"
-            else -> "⏰ $code starts in $lead min"
+            code == "TEST" -> "Test alarm"
+            lead == 0 -> "$code starts now"
+            else -> "$code starts in $lead min"
         }
         val text = listOf(desc, room, startText).filter { it.isNotEmpty() }.joinToString(" · ")
         val b = NotificationCompat.Builder(this, CHANNEL_ID)

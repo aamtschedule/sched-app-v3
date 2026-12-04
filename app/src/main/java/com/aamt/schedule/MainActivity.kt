@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -18,6 +19,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 
 class MainActivity : Activity() {
@@ -25,16 +27,19 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun pillBtn(label: String, desc: String, color: Int, onClick: () -> Unit): TextView {
-        val tv = TextView(this)
-        tv.text = label
-        tv.textSize = 19f
-        tv.setTextColor(color)
-        tv.gravity = Gravity.CENTER
-        tv.contentDescription = desc
-        tv.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
-        tv.setOnClickListener { onClick() }
-        return tv
+    private fun pillBtn(icon: Int, desc: String, onClick: () -> Unit): View {
+        val wrap = FrameLayout(this)
+        wrap.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+        val image = ImageView(this)
+        image.setImageResource(icon)
+        image.contentDescription = desc
+        image.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        image.setPadding(dp(12), dp(12), dp(12), dp(12))
+        wrap.addView(image, FrameLayout.LayoutParams(-1, -1))
+        wrap.isClickable = true
+        wrap.isFocusable = true
+        wrap.setOnClickListener { onClick() }
+        return wrap
     }
 
     /** One slim bar with every in-app tool: notes, alarms, refresh (and admin on the admin build). */
@@ -48,17 +53,16 @@ class MainActivity : Activity() {
         pill.background = bg
         pill.setPadding(dp(2), dp(4), dp(2), dp(4))
         pill.elevation = dp(6).toFloat()
-        val white = Color.WHITE
-        pill.addView(pillBtn("📝", "Notes", white) { startActivity(Intent(this, NotesActivity::class.java)) })
-        pill.addView(pillBtn("⏰", "Class alarms", white) { startActivity(Intent(this, AlarmSettingsActivity::class.java)) })
-        pill.addView(pillBtn("↻", "Refresh", white) {
+        pill.addView(pillBtn(R.drawable.ic_tool_notes, "Notes") { startActivity(Intent(this, NotesActivity::class.java)) })
+        pill.addView(pillBtn(R.drawable.ic_tool_alarm, "Class alarms") { startActivity(Intent(this, AlarmSettingsActivity::class.java)) })
+        pill.addView(pillBtn(R.drawable.ic_tool_refresh, "Refresh") {
             Toast.makeText(this, "Refreshing…", Toast.LENGTH_SHORT).show()
             web.reload()
             lastSync = 0L
             syncSoon()
         })
         if (BuildConfig.ADMIN) {
-            pill.addView(pillBtn("⚙", "Admin", Color.parseColor("#F0A500")) {
+            pill.addView(pillBtn(R.drawable.ic_tool_admin, "Admin") {
                 startActivity(Intent().setClassName(packageName, "com.aamt.schedule.AdminActivity"))
             })
         }

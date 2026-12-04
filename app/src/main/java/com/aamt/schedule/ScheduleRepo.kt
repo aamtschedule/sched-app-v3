@@ -240,7 +240,7 @@ object ScheduleRepo {
         if (p.getBoolean("syncing", false)) return "Updating…"
         val f = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
         val okT = p.getLong("sync_ok_time", 0L)
-        if (p.getLong("sync_time", 0L) == 0L) return "Not synced yet · tap ↻"
+        if (p.getLong("sync_time", 0L) == 0L) return "Not synced yet · use Refresh"
         if (p.getBoolean("sync_ok", false)) return "Updated " + f.format(Date(okT))
         val msg = p.getString("sync_msg", "") ?: ""
         val why = if (msg.isEmpty()) "Offline" else msg

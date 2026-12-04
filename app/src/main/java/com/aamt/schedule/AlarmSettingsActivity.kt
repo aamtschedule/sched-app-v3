@@ -2,10 +2,13 @@ package com.aamt.schedule
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -14,223 +17,192 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Spinner
-import android.widget.Switch
-import android.widget.TextView
+import android.widget.*
 
+/** Native alarm controls styled to match the AAMT schedule site. */
 class AlarmSettingsActivity : Activity() {
     private lateinit var p: SharedPreferences
     private lateinit var nextText: TextView
     private lateinit var soundText: TextView
     private lateinit var list: LinearLayout
+    private lateinit var master: Switch
     private val leads = intArrayOf(0, 5, 10, 15, 30)
-    private val leadLabels = listOf("At class time", "5 min before", "10 min before", "15 min before", "30 min before")
-
+    private val leadLabels = listOf("At class time", "5 minutes before", "10 minutes before", "15 minutes before", "30 minutes before")
+    private val bg = Color.rgb(5, 10, 21)
+    private val panel = Color.rgb(11, 22, 43)
+    private val border = Color.rgb(30, 48, 79)
+    private val orange = Color.rgb(240, 165, 0)
+    private val white = Color.rgb(245, 247, 252)
+    private val muted = Color.rgb(157, 174, 204)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun label(text: String, size: Float = 14f, bold: Boolean = false, color: String = "#9FB0CF"): TextView {
-        val t = TextView(this)
-        t.text = text
-        t.textSize = size
-        t.setTextColor(Color.parseColor(color))
-        if (bold) t.setTypeface(t.typeface, android.graphics.Typeface.BOLD)
-        t.setPadding(0, dp(10), 0, dp(4))
-        return t
+    private fun shape(color: Int, radius: Int = 18, stroke: Int = border): GradientDrawable =
+        GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), stroke) }
+
+    private fun text(value: String, size: Float, color: Int = white, bold: Boolean = false): TextView = TextView(this).apply {
+        text = value; textSize = size; setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        includeFontPadding = true
     }
 
-    private fun button(text: String, onClick: () -> Unit): Button {
-        val b = Button(this)
-        b.text = text
-        b.isAllCaps = false
-        b.textSize = 12f
-        b.minWidth = 0
-        b.minimumWidth = 0
-        b.setOnClickListener { onClick() }
-        return b
+    private fun card(parent: LinearLayout, title: String, subtitle: String? = null): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = shape(panel); setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        box.addView(text(title, 15f, white, true))
+        if (subtitle != null) {
+            val sub = text(subtitle, 12f, muted)
+            val lp = LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(5); box.addView(sub, lp)
+        }
+        val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(12); parent.addView(box, lp)
+        return box
     }
 
-    private fun adapter(items: List<String>): ArrayAdapter<String> {
-        val a = ArrayAdapter(this, android.R.layout.simple_spinner_item, items)
-        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        return a
+    private fun action(label: String, primary: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label; textSize = 12f; gravity = Gravity.CENTER; setTextColor(if (primary) Color.rgb(20, 25, 34) else white)
+        setPadding(dp(13), dp(11), dp(13), dp(11)); background = shape(if (primary) orange else Color.rgb(19, 34, 60), 12, if (primary) orange else border)
+        isClickable = true; isFocusable = true; setOnClickListener { onClick() }
+    }
+
+    private fun adapter(items: List<String>): ArrayAdapter<String> = ArrayAdapter(this, android.R.layout.simple_spinner_item, items).also {
+        it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
     }
 
     private fun changed() {
-        AlarmScheduler.reschedule(this)
-        AlarmScheduler.scheduleRefresh(this)
+        try { AlarmScheduler.reschedule(this); AlarmScheduler.scheduleRefresh(this) } catch (_: Exception) { }
         updateNext()
     }
 
     private fun updateNext() {
         nextText.text = when {
-            !AlarmScheduler.enabled(this) -> "Alarms are off"
-            else -> p.getString("alarm_next_text", null)?.let { "Next alarm: $it" } ?: "No alarm coming up in the next 2 weeks"
+            !AlarmScheduler.enabled(this) -> "Alarms are turned off"
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !(getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager).canScheduleExactAlarms() -> "Exact alarm access is needed for reliable reminders"
+            else -> p.getString("alarm_next_text", null)?.let { it } ?: "No upcoming class alarm found"
         }
     }
 
-    private fun soundLabel(): String {
-        val mode = p.getString("alarm_sound_mode", "default")
-        val name = p.getString("alarm_sound_name", "") ?: ""
-        return when (mode) {
-            "ringtone" -> "System sound: " + (if (name.isEmpty()) "selected" else name)
-            "custom" -> "My music: " + (if (name.isEmpty()) "selected file" else name)
-            else -> "System default alarm"
-        }
+    private fun requestAlarmAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) { changed(); return }
+        val am = getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        if (am.canScheduleExactAlarms()) { changed(); return }
+        AlertDialog.Builder(this).setTitle("Allow exact alarms")
+            .setMessage("Android needs permission to schedule class reminders at the correct time, including when the app is closed. Enable Alarms & reminders for AAMT Schedule on the next screen.")
+            .setNegativeButton("Not now") { _, _ ->
+                master.isChecked = false
+                p.edit().putBoolean("alarm_enabled", false).apply()
+                changed()
+            }
+            .setPositiveButton("Open settings") { _, _ ->
+                try { startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))) }
+                catch (_: Exception) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            }.show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         p = getSharedPreferences("prefs", Context.MODE_PRIVATE)
-        window.statusBarColor = Color.parseColor("#0f1d38")
-
-        val scroll = ScrollView(this)
-        scroll.setBackgroundColor(Color.parseColor("#050A15"))
-        val root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        root.setPadding(dp(16), dp(14), dp(16), dp(24))
+        window.statusBarColor = bg; window.navigationBarColor = bg
+        val scroll = ScrollView(this).apply { setBackgroundColor(bg); clipToPadding = false }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(30)) }
         scroll.addView(root)
+        root.addView(text("CLASS ALARMS", 11f, orange, true))
+        val heading = text("Stay on schedule", 27f, white, true)
+        root.addView(heading)
+        val intro = text("Set local reminders for your classes. Alarms are scheduled on this device and can ring while the app is closed.", 13f, muted)
+        val introLp = LinearLayout.LayoutParams(-1, -2); introLp.topMargin = dp(5); introLp.bottomMargin = dp(18); root.addView(intro, introLp)
 
-        root.addView(label("Class alarms", 22f, true, "#FFFFFF"))
-        root.addView(label("Get a notification and sound before your classes start, even when the app is closed.", 13f))
-
-        val master = Switch(this)
-        master.text = "Alarms on"
-        master.setTextColor(Color.WHITE)
-        master.isChecked = AlarmScheduler.enabled(this)
+        val status = card(root, "ALARM STATUS", "Your next scheduled class reminder")
+        val statusRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        master = Switch(this).apply { text = "Enable class alarms"; textSize = 14f; setTextColor(white); isChecked = AlarmScheduler.enabled(this@AlarmSettingsActivity) }
+        statusRow.addView(master, LinearLayout.LayoutParams(0, -2, 1f))
+        status.addView(statusRow)
+        nextText = text("", 12f, orange, true)
+        val nextLp = LinearLayout.LayoutParams(-1, -2); nextLp.topMargin = dp(8); status.addView(nextText, nextLp)
         master.setOnCheckedChangeListener { _, on ->
             p.edit().putBoolean("alarm_enabled", on).apply()
-            if (on && Build.VERSION.SDK_INT >= 33)
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-            changed()
+            if (on) {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                requestAlarmAccess()
+            } else changed()
         }
-        root.addView(master)
 
-        nextText = label("", 12f, false, "#F0B84B")
-        root.addView(nextText)
-
-        // ----- default lead + apply to all -----
-        root.addView(label("Remind me", 14f, true, "#FFFFFF"))
-        val leadRow = LinearLayout(this)
-        leadRow.orientation = LinearLayout.HORIZONTAL
-        leadRow.gravity = Gravity.CENTER_VERTICAL
-        val leadSpin = Spinner(this)
-        leadSpin.adapter = adapter(leadLabels)
-        leadSpin.setSelection(leads.indexOf(AlarmScheduler.defaultLead(this)).coerceAtLeast(0), false)
-        leadSpin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                p.edit().putInt("alarm_lead", leads[pos]).apply()
-            }
-            override fun onNothingSelected(a: AdapterView<*>?) {}
-        }
-        leadRow.addView(leadSpin, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        leadRow.addView(button("Apply to all") {
+        val timing = card(root, "DEFAULT REMINDER", "Choose how early every class should alert you")
+        val leadSpin = Spinner(this).apply { adapter = adapter(leadLabels); setSelection(leads.indexOf(AlarmScheduler.defaultLead(this@AlarmSettingsActivity)).coerceAtLeast(0), false) }
+        timing.addView(leadSpin)
+        val apply = action("Apply to all classes", true) {
             val lead = AlarmScheduler.defaultLead(this)
             for ((id, _) in AlarmScheduler.subjects(this)) AlarmScheduler.setSubject(this, id, AlarmScheduler.subjState(this, id).first, lead)
             buildList(); changed()
-        })
-        root.addView(leadRow)
+        }
+        val applyLp = LinearLayout.LayoutParams(-1, -2); applyLp.topMargin = dp(10); timing.addView(apply, applyLp)
+        leadSpin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, id: Long) { p.edit().putInt("alarm_lead", leads[pos]).apply() }
+            override fun onNothingSelected(a: AdapterView<*>?) {}
+        }
 
-        // ----- sound -----
-        root.addView(label("Alarm sound", 14f, true, "#FFFFFF"))
-        soundText = label(soundLabel(), 13f, false, "#DCE6FF")
-        root.addView(soundText)
-        val soundRow = LinearLayout(this)
-        soundRow.orientation = LinearLayout.HORIZONTAL
-        soundRow.addView(button("System sounds") {
-            val i = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
-            i.putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
-            i.putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Alarm sound")
-            i.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-            i.putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-            if (p.getString("alarm_sound_mode", "") == "ringtone") {
-                val cur = p.getString("alarm_sound_uri", "") ?: ""
-                if (cur.isNotEmpty()) i.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(cur))
-            }
-            startActivityForResult(i, REQ_RINGTONE)
-        })
-        soundRow.addView(button("My music") {
-            val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-            i.addCategory(Intent.CATEGORY_OPENABLE)
-            i.type = "audio/*"
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            startActivityForResult(i, REQ_MUSIC)
-        })
-        soundRow.addView(button("Default") {
-            p.edit().putString("alarm_sound_mode", "default").remove("alarm_sound_uri").remove("alarm_sound_name").apply()
-            soundText.text = soundLabel()
-        })
-        root.addView(soundRow)
-
-        val testRow = LinearLayout(this)
-        testRow.orientation = LinearLayout.HORIZONTAL
-        testRow.addView(button("Test sound") {
-            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-            sendBroadcast(Intent(this, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_TEST)
+        val sound = card(root, "SOUND & VIBRATION", "Choose the tone played when a reminder starts")
+        soundText = text(soundLabel(), 12f, muted)
+        sound.addView(soundText)
+        val soundRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val sys = action("System sounds") { pickRingtone() }
+        val music = action("Choose audio") { pickMusic() }
+        val default = action("Default") { p.edit().putString("alarm_sound_mode", "default").remove("alarm_sound_uri").remove("alarm_sound_name").apply(); soundText.text = soundLabel() }
+        for (v in listOf(sys, music, default)) { val lp = LinearLayout.LayoutParams(0, -2, 1f); lp.marginEnd = dp(5); soundRow.addView(v, lp) }
+        val soundLp = LinearLayout.LayoutParams(-1, -2); soundLp.topMargin = dp(10); sound.addView(soundRow, soundLp)
+        val testRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val test = action("Test sound", true) {
+            sendBroadcast(Intent(this@AlarmSettingsActivity, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_TEST)
                 .putExtra("code", "TEST").putExtra("desc", "Alarm sound test").putExtra("lead", 0))
-        })
-        testRow.addView(button("Stop") { stopService(Intent(this, AlarmService::class.java)) })
-        root.addView(testRow)
-
-        val vib = Switch(this)
-        vib.text = "Vibrate"
-        vib.setTextColor(Color.WHITE)
-        vib.isChecked = p.getBoolean("alarm_vibrate", true)
+        }
+        val stop = action("Stop sound") { stopService(Intent(this, AlarmService::class.java)) }
+        for (v in listOf(test, stop)) { val lp = LinearLayout.LayoutParams(0, -2, 1f); lp.marginEnd = dp(6); lp.topMargin = dp(10); testRow.addView(v, lp) }
+        sound.addView(testRow)
+        val vib = Switch(this).apply { text = "Vibrate with alarm"; textSize = 13f; setTextColor(white); isChecked = p.getBoolean("alarm_vibrate", true) }
         vib.setOnCheckedChangeListener { _, on -> p.edit().putBoolean("alarm_vibrate", on).apply() }
-        root.addView(vib)
+        sound.addView(vib)
 
-        root.addView(label("If alarms arrive late on your phone, set this app to \"Unrestricted\" battery use.", 12f))
-        root.addView(button("Open battery settings") {
-            try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-            catch (e: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
-        })
-
-        // ----- subjects -----
-        root.addView(label("Classes that ring", 14f, true, "#FFFFFF"))
-        val allRow = LinearLayout(this)
-        allRow.orientation = LinearLayout.HORIZONTAL
-        allRow.addView(button("All on") { setAll(true) })
-        allRow.addView(button("All off") { setAll(false) })
-        root.addView(allRow)
-        list = LinearLayout(this)
-        list.orientation = LinearLayout.VERTICAL
-        root.addView(list)
+        val classes = card(root, "CLASS-BY-CLASS SETTINGS", "Turn individual reminders on or off and set a different lead time")
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        controls.addView(action("Enable all") { setAll(true) }, LinearLayout.LayoutParams(0, -2, 1f))
+        val offLp = LinearLayout.LayoutParams(0, -2, 1f); offLp.marginStart = dp(8)
+        controls.addView(action("Disable all") { setAll(false) }, offLp)
+        classes.addView(controls)
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val listLp = LinearLayout.LayoutParams(-1, -2); listLp.topMargin = dp(10); classes.addView(list, listLp)
         buildList()
 
+        val battery = card(root, "BATTERY SETTINGS", "Some Android phones restrict background alarms. Allow unrestricted battery use if reminders are delayed.")
+        battery.addView(action("Open battery settings") {
+            try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        })
         setContentView(scroll)
         updateNext()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::nextText.isInitialized) {
+            if (AlarmScheduler.enabled(this)) changed() else updateNext()
+        }
+    }
+
     private fun setAll(on: Boolean) {
-        for ((id, _) in AlarmScheduler.subjects(this))
-            AlarmScheduler.setSubject(this, id, on, AlarmScheduler.subjState(this, id).second)
+        for ((id, _) in AlarmScheduler.subjects(this)) AlarmScheduler.setSubject(this, id, on, AlarmScheduler.subjState(this, id).second)
         buildList(); changed()
     }
 
     private fun buildList() {
         list.removeAllViews()
         for ((id, name) in AlarmScheduler.subjects(this)) {
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.VERTICAL
-            row.setPadding(0, dp(4), 0, dp(4))
-            val st = AlarmScheduler.subjState(this, id)
-            val cb = CheckBox(this)
-            cb.text = name
-            cb.setTextColor(Color.WHITE)
-            cb.textSize = 13f
-            cb.isChecked = st.first
-            val sp = Spinner(this)
-            sp.adapter = adapter(leadLabels)
-            sp.setSelection(leads.indexOf(st.second).coerceAtLeast(0), false)
-            cb.setOnCheckedChangeListener { _, on ->
-                AlarmScheduler.setSubject(this, id, on, leads[sp.selectedItemPosition]); changed()
-            }
-            sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            val state = AlarmScheduler.subjState(this, id)
+            val cb = CheckBox(this).apply { text = name; textSize = 12f; setTextColor(white); isChecked = state.first; buttonTintList = android.content.res.ColorStateList.valueOf(orange) }
+            row.addView(cb, LinearLayout.LayoutParams(0, -2, 1f))
+            val spin = Spinner(this).apply { adapter = adapter(leadLabels); setSelection(leads.indexOf(state.second).coerceAtLeast(0), false) }
+            row.addView(spin, LinearLayout.LayoutParams(dp(142), -2))
+            cb.setOnCheckedChangeListener { _, on -> AlarmScheduler.setSubject(this, id, on, leads[spin.selectedItemPosition]); changed() }
+            spin.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(a: AdapterView<*>?, v: View?, pos: Int, rid: Long) {
                     if (leads[pos] != AlarmScheduler.subjState(this@AlarmSettingsActivity, id).second) {
                         AlarmScheduler.setSubject(this@AlarmSettingsActivity, id, cb.isChecked, leads[pos]); changed()
@@ -238,21 +210,34 @@ class AlarmSettingsActivity : Activity() {
                 }
                 override fun onNothingSelected(a: AdapterView<*>?) {}
             }
-            row.addView(cb)
-            row.addView(sp)
             list.addView(row)
+            val line = View(this).apply { setBackgroundColor(border) }
+            list.addView(line, LinearLayout.LayoutParams(-1, dp(1)))
         }
     }
 
-    private fun displayName(uri: Uri): String {
-        try {
-            contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (i >= 0 && c.moveToFirst()) return c.getString(i)
-            }
-        } catch (e: Exception) { }
-        return "Custom sound"
+    private fun soundLabel(): String {
+        val mode = p.getString("alarm_sound_mode", "default")
+        val name = p.getString("alarm_sound_name", "") ?: ""
+        return when (mode) { "ringtone" -> "System sound: ${name.ifEmpty { "Selected" }}"; "custom" -> "Audio file: ${name.ifEmpty { "Selected file" }}"; else -> "System default alarm" }
     }
+    private fun pickRingtone() {
+        val i = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Alarm sound").putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+        p.getString("alarm_sound_uri", "")?.takeIf { it.isNotEmpty() }?.let { i.putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, Uri.parse(it)) }
+        startActivityForResult(i, REQ_RINGTONE)
+    }
+    private fun pickMusic() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        startActivityForResult(i, REQ_MUSIC)
+    }
+    private fun displayName(uri: Uri): String = try {
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (i >= 0 && c.moveToFirst()) c.getString(i) else "Custom audio"
+        } ?: "Custom audio"
+    } catch (_: Exception) { "Custom audio" }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -261,20 +246,15 @@ class AlarmSettingsActivity : Activity() {
         if (requestCode == REQ_RINGTONE) {
             @Suppress("DEPRECATION")
             val uri = data.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI) ?: return
-            val name = try { RingtoneManager.getRingtone(this, uri)?.getTitle(this) ?: "Ringtone" } catch (e: Exception) { "Ringtone" }
-            p.edit().putString("alarm_sound_mode", "ringtone").putString("alarm_sound_uri", uri.toString())
-                .putString("alarm_sound_name", name).apply()
+            val name = try { RingtoneManager.getRingtone(this, uri)?.getTitle(this) ?: "System sound" } catch (_: Exception) { "System sound" }
+            p.edit().putString("alarm_sound_mode", "ringtone").putString("alarm_sound_uri", uri.toString()).putString("alarm_sound_name", name).apply()
         } else if (requestCode == REQ_MUSIC) {
             val uri = data.data ?: return
-            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) { }
-            p.edit().putString("alarm_sound_mode", "custom").putString("alarm_sound_uri", uri.toString())
-                .putString("alarm_sound_name", displayName(uri)).apply()
+            try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { }
+            p.edit().putString("alarm_sound_mode", "custom").putString("alarm_sound_uri", uri.toString()).putString("alarm_sound_name", displayName(uri)).apply()
         }
         soundText.text = soundLabel()
     }
 
-    companion object {
-        const val REQ_RINGTONE = 1
-        const val REQ_MUSIC = 2
-    }
+    companion object { const val REQ_RINGTONE = 1; const val REQ_MUSIC = 2 }
 }

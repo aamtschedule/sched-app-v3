@@ -59,7 +59,7 @@ class ScheduleWidget : AppWidgetProvider() {
             ACTION_RENDER -> renderAll(context)          // redraw from saved data only
             AppWidgetManager.ACTION_APPWIDGET_UPDATE,
             AppWidgetManager.ACTION_APPWIDGET_ENABLED,
-            ACTION_SYNC,                                 // the ↻ button
+            ACTION_SYNC,                                 // the refresh button
             ACTION_REFRESH,
             Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_TIME_CHANGED,

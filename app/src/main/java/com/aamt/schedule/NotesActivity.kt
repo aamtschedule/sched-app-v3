@@ -23,6 +23,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -238,7 +239,7 @@ class NotesActivity : Activity() {
     private fun shareText(s: Subj, n: JSONObject): String {
         val sb = StringBuilder()
         sb.append("📘 ").append(label(s)).append("\n")
-        sb.append("📝 ").append(titleOf(n)).append("\n\n")
+        sb.append("AAMT Note: ").append(titleOf(n)).append("\n\n")
         sb.append(n.optString("body").trim()).append("\n\n")
         sb.append("— AAMT Schedule · ").append(s.id)
         return sb.toString()
@@ -274,7 +275,9 @@ class NotesActivity : Activity() {
         val lines = t.lines().toMutableList()
         if (lines.isNotEmpty() && lines[0].startsWith("📘")) lines.removeAt(0)
         var title = ""
-        if (lines.isNotEmpty() && lines[0].startsWith("📝")) title = lines.removeAt(0).removePrefix("📝").trim()
+        if (lines.isNotEmpty() && (lines[0].startsWith("📝") || lines[0].startsWith("AAMT Note:"))) {
+            title = lines.removeAt(0).removePrefix("📝").removePrefix("AAMT Note:").trim()
+        }
         return Triple(sid, title, lines.joinToString("\n").trim())
     }
 
@@ -513,7 +516,12 @@ class NotesActivity : Activity() {
             e.orientation = LinearLayout.VERTICAL
             e.gravity = Gravity.CENTER
             e.setPadding(dp(20), dp(60), dp(20), 0)
-            e.addView(tv(if (q.isEmpty()) "📝" else "🔍", 40f, Color.WHITE))
+            val mark = ImageView(this).apply {
+                setImageResource(if (q.isEmpty()) R.drawable.ic_tool_notes else android.R.drawable.ic_menu_search)
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+            }
+            e.addView(mark)
             val t = tv(if (q.isEmpty()) "No notes for ${s.id} yet" else "No matching notes", 16f, Color.WHITE, true)
             t.gravity = Gravity.CENTER
             t.setPadding(0, dp(10), 0, dp(4))

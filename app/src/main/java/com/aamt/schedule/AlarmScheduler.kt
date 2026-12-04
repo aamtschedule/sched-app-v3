@@ -1,6 +1,7 @@
 package com.aamt.schedule
 
 import android.app.AlarmManager
+import android.os.Build
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -119,7 +120,20 @@ object AlarmScheduler {
         val pi = PendingIntent.getBroadcast(ctx, REQ_FIRE,
             Intent(ctx, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_FIRE).putExtras(extras), flags)
         val show = PendingIntent.getActivity(ctx, 0, Intent(ctx, AlarmSettingsActivity::class.java), flags)
-        am.setAlarmClock(AlarmManager.AlarmClockInfo(f.at, show), pi)
+        try {
+            // setAlarmClock is exact; on Android 12+ protect against missing special access.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+                p.edit().putString("alarm_next_text", "Allow exact alarms in Android settings to enable reliable reminders").apply()
+                return
+            }
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(f.at, show), pi)
+        } catch (_: SecurityException) {
+            p.edit().putString("alarm_next_text", "Allow exact alarms in Android settings to enable reliable reminders").apply()
+            return
+        } catch (_: Exception) {
+            p.edit().putString("alarm_next_text", "Unable to schedule the next alarm").apply()
+            return
+        }
         val whenText = SimpleDateFormat("EEE h:mm a", Locale.getDefault()).format(Date(f.at))
         p.edit().putString("alarm_next_text",
             "${f.cls.id} · class at ${fmt12(f.cls.start)} · rings $whenText").apply()
