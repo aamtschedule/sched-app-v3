@@ -189,6 +189,8 @@ object ScheduleRepo {
     }
 
     /** Downloads the live schedule data. Returns true if at least one collection was refreshed. */
+    @Volatile var lastChanged = false
+
     fun fetchAll(ctx: Context): Boolean {
         return synchronized(fetchLock) {
             val p = prefs(ctx)
@@ -197,8 +199,11 @@ object ScheduleRepo {
             var useAuth = p.getBoolean("fb_auth", false)
             var discovered = false
             var okCount = 0
+            var changed = false
             var lastErr = ""
-            for (col in COLS) {
+            val okC = java.util.concurrent.atomic.AtomicInteger(0)
+            val chg = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun doCol(col: String) {
                 try {
                     var token: String? = if (useAuth) anonToken(ctx, key) else null
                     var r = fetchCol(project, key, col, token)
@@ -220,16 +225,26 @@ object ScheduleRepo {
                         }
                     }
                     val d = r.docs
-                    if (d != null) { p.edit().putString("c_$col", d.toString()).apply(); okCount++ }
-                    else lastErr = "Sync failed (${r.code})"
+                    if (d != null) {
+                        val txt = d.toString()
+                        if (txt != p.getString("c_$col", null)) { p.edit().putString("c_$col", txt).apply(); chg.set(true) }
+                        okC.incrementAndGet()
+                    } else lastErr = "Sync failed (${r.code})"
                 } catch (e: Exception) { lastErr = "Offline" }
             }
+            // first collection sorts out auth / config, the rest then load in parallel (much faster)
+            doCol(COLS[0])
+            val threads = COLS.drop(1).map { c -> Thread { doCol(c) }.also { it.start() } }
+            for (t in threads) try { t.join() } catch (_: InterruptedException) { }
+            okCount = okC.get()
+            changed = chg.get()
             val now = System.currentTimeMillis()
             val ed = p.edit().putLong("sync_time", now)
                 .putBoolean("sync_ok", okCount == COLS.size)
                 .putString("sync_msg", if (okCount in 1 until COLS.size) "Partly updated" else lastErr)
             if (okCount > 0) ed.putLong("sync_ok_time", now)
             ed.apply()
+            lastChanged = changed
             okCount > 0
         }
     }

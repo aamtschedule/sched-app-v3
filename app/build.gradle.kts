@@ -12,8 +12,8 @@ android {
         applicationId = "com.aamt.schedule"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "4.2"
+        versionCode = 8
+        versionName = "4.4"
     }
     buildFeatures { buildConfig = true }
     flavorDimensions += "edition"

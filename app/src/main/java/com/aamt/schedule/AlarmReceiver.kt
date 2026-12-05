@@ -33,7 +33,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 Thread {
                     try { SyncWorker.runNow(ctx) }
                     catch (_: Exception) { }
-                    finally { AlarmScheduler.scheduleRefresh(ctx); pending.finish() }
+                    finally { AlarmScheduler.scheduleRefresh(ctx); LiveSyncService.start(ctx); pending.finish() }
                 }.start()
             }
             Intent.ACTION_BOOT_COMPLETED,
@@ -42,6 +42,7 @@ class AlarmReceiver : BroadcastReceiver() {
             Intent.ACTION_TIMEZONE_CHANGED -> {
                 AlarmScheduler.reschedule(ctx)
                 AlarmScheduler.scheduleRefresh(ctx)
+                LiveSyncService.start(ctx)
             }
         }
     }

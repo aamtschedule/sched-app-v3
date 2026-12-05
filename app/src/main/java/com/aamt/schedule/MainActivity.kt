@@ -32,55 +32,76 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun pillBtn(icon: Int, desc: String, onClick: () -> Unit): View {
-        val wrap = FrameLayout(this)
-        wrap.layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+    private lateinit var bar: LinearLayout
+    private lateinit var handle: TextView
+
+    private fun toolBtn(icon: Int, label: String, onClick: () -> Unit): View {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.gravity = Gravity.CENTER
+        col.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
         val image = ImageView(this)
         image.setImageResource(icon)
-        image.contentDescription = desc
-        image.scaleType = ImageView.ScaleType.CENTER_INSIDE
-        image.setPadding(dp(12), dp(12), dp(12), dp(12))
-        wrap.addView(image, FrameLayout.LayoutParams(-1, -1))
-        wrap.isClickable = true
-        wrap.isFocusable = true
-        wrap.setOnClickListener { onClick() }
-        return wrap
+        image.contentDescription = label
+        col.addView(image, LinearLayout.LayoutParams(dp(20), dp(20)))
+        val t = TextView(this)
+        t.text = label
+        t.setTextColor(Color.parseColor("#9FB0CF"))
+        t.textSize = 10f
+        t.gravity = Gravity.CENTER
+        col.addView(t, LinearLayout.LayoutParams(-2, -2))
+        col.isClickable = true
+        col.isFocusable = true
+        val tv = android.util.TypedValue()
+        if (theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) col.setBackgroundResource(tv.resourceId)
+        col.setOnClickListener { onClick() }
+        return col
     }
 
-    /** One slim bar with every in-app tool: notes, alarms, refresh (and admin on the admin build). */
-    private fun toolPill(): LinearLayout {
-        val pill = LinearLayout(this)
-        pill.orientation = LinearLayout.VERTICAL
-        val bg = GradientDrawable()
-        bg.cornerRadius = dp(26).toFloat()
-        bg.setColor(Color.parseColor("#E6101C38"))
-        bg.setStroke(dp(1), Color.parseColor("#33507F"))
-        pill.background = bg
-        pill.setPadding(dp(2), dp(4), dp(2), dp(4))
-        pill.elevation = dp(6).toFloat()
-        pill.addView(pillBtn(R.drawable.ic_tool_notes, "Notes") { startActivity(Intent(this, NotesActivity::class.java)) })
-        pill.addView(pillBtn(R.drawable.ic_tool_alarm, "Class alarms") { startActivity(Intent(this, AlarmSettingsActivity::class.java)) })
-        pill.addView(pillBtn(R.drawable.ic_tool_refresh, "Refresh") {
+    /** Docked tool bar under the website (never floats over the schedule). Can be collapsed to a thin handle. */
+    private fun buildToolArea(): LinearLayout {
+        val area = LinearLayout(this)
+        area.orientation = LinearLayout.VERTICAL
+        area.setBackgroundColor(Color.parseColor("#0F1D38"))
+
+        handle = TextView(this)
+        handle.gravity = Gravity.CENTER
+        handle.setTextColor(Color.parseColor("#6F82A6"))
+        handle.textSize = 10f
+        handle.setOnClickListener { setBarCollapsed(bar.visibility == View.VISIBLE) }
+        area.addView(handle, LinearLayout.LayoutParams(-1, dp(18)))
+
+        bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.addView(toolBtn(R.drawable.ic_tool_notes, "Notes") { startActivity(Intent(this, NotesActivity::class.java)) })
+        bar.addView(toolBtn(R.drawable.ic_tool_alarm, "Alarms") { startActivity(Intent(this, AlarmSettingsActivity::class.java)) })
+        bar.addView(toolBtn(R.drawable.ic_tool_refresh, "Refresh") {
             Toast.makeText(this, "Refreshing…", Toast.LENGTH_SHORT).show()
             web.reload()
+            getSharedPreferences("prefs", MODE_PRIVATE).edit().putBoolean("live", true).apply()
+            LiveSyncService.start(applicationContext)
             lastSync = 0L
-            syncSoon()
+            syncSoon(true)
         })
         if (BuildConfig.ADMIN) {
-            pill.addView(pillBtn(R.drawable.ic_tool_admin, "Admin") {
+            bar.addView(toolBtn(R.drawable.ic_tool_admin, "Admin") {
                 startActivity(Intent().setClassName(packageName, "com.aamt.schedule.AdminActivity"))
             })
         }
-        val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.START)
-        lp.setMargins(dp(8), 0, 0, dp(64))
-        pill.layoutParams = lp
-        return pill
+        area.addView(bar, LinearLayout.LayoutParams(-1, dp(46)))
+        setBarCollapsed(getSharedPreferences("prefs", MODE_PRIVATE).getBoolean("barCollapsed", false))
+        return area
+    }
+
+    private fun setBarCollapsed(c: Boolean) {
+        bar.visibility = if (c) View.GONE else View.VISIBLE
+        handle.text = if (c) "▲  tools" else "▼"
+        getSharedPreferences("prefs", MODE_PRIVATE).edit().putBoolean("barCollapsed", c).apply()
     }
 
     private var lastSync = 0L
     private val refreshHandler = Handler(Looper.getMainLooper())
-    private val foregroundRefreshInterval = 5 * 60 * 1000L
+    private val foregroundRefreshInterval = LiveSyncService.FETCH_MS
     private val assignmentReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ACTION_ASSIGNMENTS_UPDATED && ::web.isInitialized) {
@@ -100,10 +121,11 @@ class MainActivity : Activity() {
     /** Pull newest data; foreground polling is every five minutes while this screen is visible. */
     private fun syncSoon(force: Boolean = false) {
         val now = System.currentTimeMillis()
+        if (!force && LiveSyncService.running) return   // the live service is already keeping data fresh
         if (!force && now - lastSync < foregroundRefreshInterval) return
         lastSync = now
         val app = applicationContext
-        Thread { try { SyncWorker.runNow(app) } catch (_: Exception) { } }.start()
+        Thread { try { SyncWorker.runNow(app, true, !force) } catch (_: Exception) { } }.start()
     }
 
     override fun onStart() {
@@ -157,10 +179,10 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.parseColor("#0f1d38")
         web = WebView(this)
-        val root = FrameLayout(this)
-        root.addView(web, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        root.addView(toolPill())
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(buildToolArea(), LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
         web.settings.apply {
             javaScriptEnabled = true
@@ -195,6 +217,8 @@ class MainActivity : Activity() {
 
         // Background fallback (15-minute Android WorkManager minimum) plus a five-minute inexact refresh alarm.
         SyncWorker.enqueue(applicationContext)
+        getSharedPreferences("prefs", MODE_PRIVATE).edit().putBoolean("live", true).apply()
+        LiveSyncService.start(applicationContext)
         val app = applicationContext
         Thread { try { AlarmScheduler.scheduleRefresh(app) } catch (e: Exception) { } }.start()
     }

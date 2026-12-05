@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.view.View
 import android.widget.RemoteViews
@@ -20,16 +21,22 @@ class ScheduleWidget : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         renderAll(context)
+        LiveSyncService.start(context)
     }
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
         SyncWorker.enqueue(context)      // keeps the widget fresh in the background
+        LiveSyncService.start(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val p = context.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+        if (intent.action == ACTION_SYNC) {
+            p.edit().putBoolean("live", true).apply()
+            LiveSyncService.start(context)
+        }
         when (intent.action) {
             ACTION_TOGGLE -> {
                 p.edit().putInt("sem", if (p.getInt("sem", 2) == 2) 1 else 2).apply()
@@ -77,11 +84,14 @@ class ScheduleWidget : AppWidgetProvider() {
 
     private fun renderAll(ctx: Context) {
         val mgr = AppWidgetManager.getInstance(ctx)
+        try { ScheduleSmallWidget.render(ctx) } catch (e: Exception) { }
         val ids = mgr.getAppWidgetIds(ComponentName(ctx, ScheduleWidget::class.java))
         if (ids.isEmpty()) return
         val now = Calendar.getInstance()
         val today = try { ScheduleRepo.today(ctx, sem(ctx), now) } catch (e: Exception) { Today(emptyList(), null) }
         mgr.updateAppWidget(ids, build(ctx, today, now))
+        for (lv in intArrayOf(R.id.listToday, R.id.listTasks, R.id.listExams))
+            try { mgr.notifyAppWidgetViewDataChanged(ids, lv) } catch (e: Exception) { }
         scheduleNext(ctx, today, now)
     }
 
@@ -200,70 +210,26 @@ class ScheduleWidget : AppWidgetProvider() {
         val allDone = t.closure == null && current == null && upcoming.isEmpty() && t.classes.isNotEmpty()
         val shown = when {
             t.closure != null -> emptyList()
-            allDone -> t.classes.take(4)          // keep today's classes visible, dimmed
-            else -> upcoming.take(4)
+            allDone -> t.classes                  // keep today's classes visible, dimmed
+            else -> upcoming
         }
-        val dimWhite = Color.parseColor("#8FA0C0")
-        for (i in 1..4) {
-            val card = rid(ctx, "card$i")
-            if (i <= shown.size) {
-                val c = shown[i - 1]
-                val col = if (allDone) ((c.color and 0x00FFFFFF) or (0x80 shl 24)) else c.color
-                v.setViewVisibility(card, View.VISIBLE)
-                v.setInt(rid(ctx, "bar$i"), "setBackgroundColor", col)
-                v.setTextViewText(rid(ctx, "code$i"), if (allDone) c.id + "  ✓" else c.id)
-                v.setTextColor(rid(ctx, "code$i"), col)
-                v.setTextViewText(rid(ctx, "desc$i"), c.desc)
-                v.setTextColor(rid(ctx, "desc$i"), if (allDone) dimWhite else Color.WHITE)
-                v.setTextViewText(rid(ctx, "meta$i"), listOf(c.room, c.prof).filter { it.isNotEmpty() }.joinToString(" · "))
-                v.setTextViewText(rid(ctx, "time$i"), fmt12(c.start) + "\n– " + fmt12(c.end))
-                v.setOnClickPendingIntent(card, notesIntent(ctx, 40 + i, c.id))
-            } else v.setViewVisibility(card, View.GONE)
-        }
+        v.setViewVisibility(R.id.listToday, if (shown.isEmpty()) View.GONE else View.VISIBLE)
+        bindList(ctx, v, R.id.listToday, "today", mutableTemplate(PendingIntent.getActivity(ctx, 48,
+            Intent(ctx, NotesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), mutableFlags())))
 
         // ======== TASKS pane ========
-        val taskRows = tasks.take(6)
-        if (taskRows.isEmpty()) {
-            v.setViewVisibility(R.id.tasksEmpty, View.VISIBLE)
-            v.setTextViewText(R.id.tasksEmpty, "No pending tasks or events")
-            v.setViewVisibility(R.id.tasksHint, View.GONE)
-        } else {
-            v.setViewVisibility(R.id.tasksEmpty, View.GONE)
-            v.setViewVisibility(R.id.tasksHint, View.VISIBLE)
-            v.setTextViewText(R.id.tasksHint, "Tap a task to mark it done" +
-                (if (tasks.size > taskRows.size) " · +${tasks.size - taskRows.size} more in the calendar" else ""))
-        }
-        for (i in 1..6) {
-            val row = rid(ctx, "trow$i")
-            if (i <= taskRows.size) {
-                val x = taskRows[i - 1]
-                v.setViewVisibility(row, View.VISIBLE)
-                v.setInt(rid(ctx, "tbar$i"), "setBackgroundColor", x.color)
-                v.setTextViewText(rid(ctx, "ttitle$i"), x.title)
-                v.setTextViewText(rid(ctx, "tsub$i"), x.sub)
-                v.setTextViewText(rid(ctx, "tchip$i"), x.chip)
-                v.setTextColor(rid(ctx, "tchip$i"), x.chipColor)
-                if (!x.isEvent) {
-                    v.setOnClickPendingIntent(row, PendingIntent.getBroadcast(ctx, 100 + i,
-                        Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_DONE).putExtra("id", x.id), flags))
-                }
-            } else v.setViewVisibility(row, View.GONE)
-        }
+        v.setViewVisibility(R.id.tasksEmpty, if (tasks.isEmpty()) View.VISIBLE else View.GONE)
+        v.setTextViewText(R.id.tasksEmpty, "No pending tasks or events")
+        v.setViewVisibility(R.id.listTasks, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
+        v.setViewVisibility(R.id.tasksHint, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
+        v.setTextViewText(R.id.tasksHint, "Tap a task to mark it done · scroll for more")
+        bindList(ctx, v, R.id.listTasks, "tasks", PendingIntent.getBroadcast(ctx, 60,
+            Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_DONE), mutableFlags()))
 
         // ======== EXAMS pane ========
-        val examRows = exams.take(5)
-        v.setViewVisibility(R.id.examsEmpty, if (examRows.isEmpty()) View.VISIBLE else View.GONE)
-        for (i in 1..5) {
-            val row = rid(ctx, "erow$i")
-            if (i <= examRows.size) {
-                val x = examRows[i - 1]
-                v.setViewVisibility(row, View.VISIBLE)
-                v.setInt(rid(ctx, "ebar$i"), "setBackgroundColor", x.color)
-                v.setTextViewText(rid(ctx, "etitle$i"), x.title)
-                v.setTextViewText(rid(ctx, "esub$i"), x.sub)
-                v.setTextViewText(rid(ctx, "etime$i"), x.remaining)
-            } else v.setViewVisibility(row, View.GONE)
-        }
+        v.setViewVisibility(R.id.examsEmpty, if (exams.isEmpty()) View.VISIBLE else View.GONE)
+        v.setViewVisibility(R.id.listExams, if (exams.isEmpty()) View.GONE else View.VISIBLE)
+        bindList(ctx, v, R.id.listExams, "exams", null)
 
         // ======== CALENDAR pane ========
         if (tab == 3) {
@@ -331,6 +297,18 @@ class ScheduleWidget : AppWidgetProvider() {
             PendingIntent.getBroadcast(ctx, 1,
                 Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_TOGGLE), flags))
         return v
+    }
+
+    private fun mutableFlags(): Int =
+        PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+
+    private fun mutableTemplate(p: PendingIntent) = p
+
+    private fun bindList(ctx: Context, v: RemoteViews, viewId: Int, kind: String, template: PendingIntent?) {
+        val i = Intent(ctx, ScheduleListService::class.java).putExtra("kind", kind)
+        i.data = Uri.parse("aamt://list/$kind")
+        v.setRemoteAdapter(viewId, i)
+        if (template != null) v.setPendingIntentTemplate(viewId, template)
     }
 
     private fun notesIntent(ctx: Context, code: Int, subject: String): PendingIntent =
