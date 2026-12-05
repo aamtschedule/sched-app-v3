@@ -54,7 +54,7 @@ class ScheduleListService : RemoteViewsService() {
         private fun fmt12(m: Int): String {
             val h = m / 60
             val h12 = if (h % 12 == 0) 12 else h % 12
-            return String.format(Locale.US, "%d:%02d %s", h12, m % 60, if (h >= 12) "PM" else "AM")
+            return String.format(Locale.US, "%d:%02d:00 %s", h12, m % 60, if (h >= 12) "PM" else "AM")
         }
 
         override fun getViewAt(position: Int): RemoteViews {

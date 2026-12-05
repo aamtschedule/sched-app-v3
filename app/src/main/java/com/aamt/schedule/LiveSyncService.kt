@@ -58,6 +58,21 @@ class LiveSyncService : Service() {
         }
     } catch (e: Exception) { "Widget updates automatically" }
 
+    /** Moment the live countdown counts down to: end of the current class, or start of the next one. */
+    private fun targetMillis(): Long? = try {
+        val sem = getSharedPreferences("prefs", MODE_PRIVATE).getInt("sem", 2)
+        val now = Calendar.getInstance()
+        val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val t = ScheduleRepo.today(this, sem, now)
+        val cur = t.classes.firstOrNull { nowMin >= it.start && nowMin < it.end }
+        val nxt = t.classes.firstOrNull { it.start > nowMin }
+        val min = if (t.closure != null) null else if (cur != null) cur.end else nxt?.start
+        if (min == null) null else (now.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, min / 60); set(Calendar.MINUTE, min % 60)
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    } catch (e: Exception) { null }
+
     private fun buildNotif(text: String): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
@@ -70,6 +85,17 @@ class LiveSyncService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .apply {
+                val target = targetMillis()
+                if (target != null && target > System.currentTimeMillis()) {
+                    setWhen(target)
+                    setShowWhen(true)
+                    setUsesChronometer(true)
+                    if (Build.VERSION.SDK_INT >= 24) setChronometerCountDown(true)
+                }
+            }
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
     }
@@ -77,8 +103,14 @@ class LiveSyncService : Service() {
     private fun startInForeground() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Live schedule updates",
-                NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) })
+            try { nm.deleteNotificationChannel(OLD_CHANNEL) } catch (_: Exception) { }
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Live schedule (lock screen)",
+                NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                setSound(null, null)
+                enableVibration(false)
+            })
         }
         val n = buildNotif(statusText())
         if (Build.VERSION.SDK_INT >= 34)
@@ -123,7 +155,8 @@ class LiveSyncService : Service() {
         /** How often fresh data is pulled while the screen is on. Lower = faster, but more Firestore reads. */
         const val FETCH_MS = 1500L
         const val ACTION_STOP = "com.aamt.schedule.LIVE_STOP"
-        private const val CHANNEL = "aamt_live"
+        private const val CHANNEL = "aamt_live_v2"
+        private const val OLD_CHANNEL = "aamt_live"
         private const val NOTIF_ID = 4242
         @Volatile var running = false
 

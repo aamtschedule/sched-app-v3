@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.Typeface
@@ -58,6 +60,8 @@ class NotesActivity : Activity() {
     private var cur: Subj? = null
     private var curNote: JSONObject? = null
     private var query = ""
+    private var editMode = false
+    private val REQUEST_MODULE = 7314
     private var listBox: LinearLayout? = null
     private var saveStatus: TextView? = null
     private var counter: TextView? = null
@@ -215,7 +219,7 @@ class NotesActivity : Activity() {
         for (i in 0 until a.length()) if (a.getJSONObject(i).optString("id") == noteId) { a.remove(i); break }
     }
 
-    private fun stamp(ms: Long): String = SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(ms))
+    private fun stamp(ms: Long): String = SimpleDateFormat("MMM d, yyyy · h:mm:ss a", Locale.getDefault()).format(Date(ms))
 
     private fun label(s: Subj) = s.id + (if (s.desc.isNotEmpty() && s.id != "GENERAL") " — " + s.desc else "")
 
@@ -239,7 +243,9 @@ class NotesActivity : Activity() {
     private fun shareText(s: Subj, n: JSONObject): String {
         val sb = StringBuilder()
         sb.append(label(s)).append("\n")
-        sb.append("AAMT Note: ").append(titleOf(n)).append("\n\n")
+        sb.append("AAMT Note: ").append(titleOf(n)).append("\n")
+        sb.append("Created: ").append(stamp(n.optLong("created", n.optLong("ts")))).append("\n")
+        sb.append("Updated: ").append(stamp(n.optLong("ts", n.optLong("created")))).append("\n\n")
         sb.append(n.optString("body").trim()).append("\n\n")
         sb.append("— AAMT Schedule · ").append(s.id)
         return sb.toString()
@@ -276,11 +282,14 @@ class NotesActivity : Activity() {
         val m = FOOT.find(t)
         if (m != null) { sid = m.groupValues[1]; t = t.substring(0, m.range.first).trim() }
         val lines = t.lines().toMutableList()
+        // Accept the legacy share header as well as the current dated format.
         if (lines.isNotEmpty() && lines[0].startsWith("📘")) lines.removeAt(0)
+        if (sid.isNotEmpty() && lines.firstOrNull()?.startsWith(sid) == true) lines.removeAt(0)
         var title = ""
         if (lines.isNotEmpty() && (lines[0].startsWith("📝") || lines[0].startsWith("AAMT Note:"))) {
             title = lines.removeAt(0).removePrefix("📝").removePrefix("AAMT Note:").trim()
         }
+        while (lines.firstOrNull()?.let { it.startsWith("Updated: ") || it.startsWith("Created: ") } == true) lines.removeAt(0)
         return Triple(sid, title, lines.joinToString("\n").trim())
     }
 
@@ -425,6 +434,7 @@ class NotesActivity : Activity() {
     private fun showSubject() {
         screen = 1
         curNote = null
+        editMode = false
         saveStatus = null; counter = null; titleBox = null; bodyBox = null
         val s = cur ?: return
         holder.removeAllViews()
@@ -472,6 +482,20 @@ class NotesActivity : Activity() {
             override fun afterTextChanged(e: Editable?) { query = e?.toString() ?: ""; rebuildList() }
         })
         col.addView(search, lp(MATCH, WRAP, 0f, 0, 12, 0, 8))
+        val modules = LinearLayout(this)
+        modules.orientation = LinearLayout.HORIZONTAL
+        modules.gravity = Gravity.CENTER_VERTICAL
+        modules.setPadding(dp(4), dp(7), dp(4), dp(7))
+        val fileIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_file_module)
+            contentDescription = "Subject files"
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        }
+        modules.addView(fileIcon)
+        val fileLabel = tv("  ${moduleCount(s.id)} uploaded files  ·  Manage files", 11f, MUTED, true)
+        modules.addView(fileLabel)
+        modules.setOnClickListener { showModules(s) }
+        col.addView(modules)
 
         val scroll = ScrollView(this)
         scroll.isVerticalScrollBarEnabled = false
@@ -496,8 +520,8 @@ class NotesActivity : Activity() {
 
     private fun subjectMenu(s: Subj) {
         AlertDialog.Builder(this)
-            .setItems(arrayOf("Share all notes in ${s.id}", "Paste a shared note from clipboard")) { _, w ->
-                if (w == 0) shareAll(s) else pasteFromClipboard(s)
+            .setItems(arrayOf("Upload module / file", "Share all notes in ${s.id}", "Paste a shared note from clipboard", "View uploaded modules")) { _, w ->
+                when (w) { 0 -> chooseModule(); 1 -> shareAll(s); 2 -> pasteFromClipboard(s); 3 -> showModules(s) }
             }.show()
     }
 
@@ -590,10 +614,75 @@ class NotesActivity : Activity() {
             .show()
     }
 
+    private fun moduleKey(subjectId: String) = "modules:$subjectId"
+
+    private fun modulesOf(subjectId: String): JSONArray = NotesStore.load(this).optJSONArray(moduleKey(subjectId)) ?: JSONArray()
+    private fun moduleCount(subjectId: String) = modulesOf(subjectId).length()
+
+    private fun chooseModule() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        startActivityForResult(i, REQUEST_MODULE)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_MODULE || resultCode != Activity.RESULT_OK || data == null) return
+        val s = cur ?: return
+        val uris = ArrayList<Uri>()
+        data.data?.let { uris.add(it) }
+        data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
+        val arr = modulesOf(s.id)
+        for (uri in uris.distinct()) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) { }
+            var name = uri.lastPathSegment ?: "Module"
+            try { contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (ix >= 0 && c.moveToFirst()) name = c.getString(ix) ?: name
+            } } catch (_: Exception) { }
+            arr.put(JSONObject().put("uri", uri.toString()).put("name", name).put("added", System.currentTimeMillis()))
+        }
+        NotesStore.load(this).put(moduleKey(s.id), arr)
+        flush()
+        showModules(s)
+    }
+
+    private fun showModules(s: Subj) {
+        val arr = modulesOf(s.id)
+        if (arr.length() == 0) {
+            AlertDialog.Builder(this).setTitle("${s.id} files").setMessage("No modules uploaded yet.")
+                .setPositiveButton("Upload") { _, _ -> chooseModule() }
+                .setNegativeButton("Close", null).show()
+            return
+        }
+        val names = Array(arr.length()) { i -> arr.optJSONObject(i)?.optString("name", "File") ?: "File" }
+        AlertDialog.Builder(this).setTitle("${s.id} · uploaded files")
+            .setItems(names) { _, which ->
+                val item = arr.optJSONObject(which) ?: return@setItems
+                val uri = Uri.parse(item.optString("uri"))
+                AlertDialog.Builder(this).setTitle(item.optString("name"))
+                    .setItems(arrayOf("Open", "Share", "Remove")) { _, action ->
+                        when (action) {
+                            0 -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { toast("No app can open this file") }
+                            1 -> { val send = Intent(Intent.ACTION_SEND).setType(contentResolver.getType(uri) ?: "*/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(Intent.createChooser(send, "Share module")) }
+                            2 -> { arr.remove(which); NotesStore.load(this).put(moduleKey(s.id), arr); flush(); showModules(s) }
+                        }
+                    }.show()
+            }.setPositiveButton("Upload more") { _, _ -> chooseModule() }
+            .setNegativeButton("Close", null).show()
+    }
+
     private fun createAndOpen(s: Subj) {
         val n = newNoteObj("", "")
         prepend(s.id, n)
         curNote = n
+        editMode = true
         showEditor()
         titleBox?.requestFocus()
         titleBox?.postDelayed({
@@ -626,6 +715,13 @@ class NotesActivity : Activity() {
         val st = tv("Saved ✓", 11f, DIM)
         saveStatus = st
         bar.addView(st)
+        val edit = tv(if (editMode) "Done" else "Edit", 13f, s.color, true)
+        edit.setPadding(dp(10), dp(8), dp(10), dp(8))
+        edit.setOnClickListener {
+            if (editMode) { flush(); editMode = false; showEditor() }
+            else { editMode = true; showEditor(); titleBox?.requestFocus() }
+        }
+        bar.addView(edit)
         val sh = ImageView(this).apply {
             setImageResource(R.drawable.ic_share); contentDescription = "Share note"
             setPadding(dp(10), dp(8), dp(10), dp(8)); setColorFilter(s.color)
@@ -651,6 +747,9 @@ class NotesActivity : Activity() {
         title.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         title.maxLines = 3
         title.setText(n.optString("title"))
+        title.isEnabled = editMode
+        title.isFocusable = editMode
+        title.isFocusableInTouchMode = editMode
         titleBox = title
         col.addView(title, lp(MATCH, WRAP))
 
@@ -672,8 +771,12 @@ class NotesActivity : Activity() {
         body.setPadding(dp(18), dp(12), dp(18), dp(12))
         body.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         body.setText(n.optString("body"))
+        body.isEnabled = editMode
+        body.isFocusable = editMode
+        body.isFocusableInTouchMode = editMode
         bodyBox = body
         body.setOnTouchListener { view, event ->
+            if (!editMode) return@setOnTouchListener false
             if (event.action == android.view.MotionEvent.ACTION_UP) {
                 val edit = view as EditText
                 val y = (event.y + edit.scrollY - edit.totalPaddingTop).toInt().coerceAtLeast(0)
@@ -708,6 +811,7 @@ class NotesActivity : Activity() {
 
         val tools = LinearLayout(this)
         tools.orientation = LinearLayout.HORIZONTAL
+        tools.visibility = if (editMode) View.VISIBLE else View.GONE
         tools.gravity = Gravity.CENTER_VERTICAL
         tools.setBackgroundColor(CARD)
         tools.setPadding(dp(10), dp(6), dp(14), dp(6))
@@ -732,8 +836,10 @@ class NotesActivity : Activity() {
                 markDirty()
             }
         }
-        title.addTextChangedListener(w)
-        body.addTextChangedListener(w)
+        if (editMode) {
+            title.addTextChangedListener(w)
+            body.addTextChangedListener(w)
+        }
     }
 
     private fun toolBtn(t: String, onClick: () -> Unit): TextView {

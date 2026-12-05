@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/hRoot" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:padding="10dp" android:background="@drawable/widget_bg">
+    <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1.08"
+        android:orientation="vertical" android:paddingEnd="8dp">
+        <TextView android:id="@+id/hMonth" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#FFFFFF" android:textSize="14sp" android:textStyle="bold" />
+        <TextView android:id="@+id/hWeek" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="S  M  T  W  T  F  S" android:textColor="#6F82A6" android:textSize="9sp"
+            android:gravity="center" android:fontFamily="monospace" android:layout_marginTop="8dp" android:lineSpacingExtra="2dp" />
+        <TextView android:id="@+id/hDate" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#9FB0CF" android:textSize="10sp" android:gravity="center" android:paddingTop="5dp" />
+    </LinearLayout>
+    <View android:layout_width="1dp" android:layout_height="match_parent" android:background="#263858" />
+    <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+        android:orientation="vertical" android:gravity="center_vertical" android:paddingStart="12dp">
+        <TextView android:id="@+id/hStatus" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#9FB0CF" android:textSize="10sp" android:textStyle="bold" />
+        <TextView android:id="@+id/hCode" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#FFFFFF" android:textSize="21sp" android:textStyle="bold" android:fontFamily="monospace"
+            android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/hDesc" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#DCE6FA" android:textSize="12sp" android:maxLines="2" android:ellipsize="end" />
+        <Chronometer android:id="@+id/hCountdown" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#FFFFFF" android:textSize="23sp" android:textStyle="bold" android:format="%s" />
+        <TextView android:id="@+id/hMeta" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#9FB0CF" android:textSize="10sp" android:maxLines="2" android:layout_marginTop="4dp" />
+        <TextView android:id="@+id/hNext" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#9FB0CF" android:textSize="10sp" android:maxLines="2" android:layout_marginTop="7dp" />
+    </LinearLayout>
+</LinearLayout>

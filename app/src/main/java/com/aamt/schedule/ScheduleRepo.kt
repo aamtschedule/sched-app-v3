@@ -253,7 +253,7 @@ object ScheduleRepo {
     fun syncStatus(ctx: Context): String {
         val p = prefs(ctx)
         if (p.getBoolean("syncing", false)) return "Updating…"
-        val f = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+        val f = SimpleDateFormat("MMM d, h:mm:ss a", Locale.getDefault())
         val okT = p.getLong("sync_ok_time", 0L)
         if (p.getLong("sync_time", 0L) == 0L) return "Not synced yet · use Refresh"
         if (p.getBoolean("sync_ok", false)) return "Updated " + f.format(Date(okT))
@@ -415,8 +415,8 @@ object ScheduleRepo {
         val d = mins / 1440
         val h = (mins % 1440) / 60
         val m = mins % 60
-        val rem = if (d > 0) String.format(Locale.US, "%dd %02dh %02dm", d, h, m)
-                  else String.format(Locale.US, "%02dh %02dm", h, m)
+        val rem = if (d > 0) String.format(Locale.US, "%dd %02dh %02dm 00s", d, h, m)
+                  else String.format(Locale.US, "%02dh %02dm 00s", h, m)
         return ExamInfo(phase.uppercase(Locale.US), name, rem)
     }
 
@@ -521,10 +521,10 @@ object ScheduleRepo {
             val h = c.get(Calendar.HOUR_OF_DAY)
             val h12 = if (h % 12 == 0) 12 else h % 12
             val whenText = MONTHS[c.get(Calendar.MONTH)] + " " + c.get(Calendar.DAY_OF_MONTH) + " · " +
-                String.format(Locale.US, "%d:%02d %s", h12, c.get(Calendar.MINUTE), if (h >= 12) "PM" else "AM")
+                String.format(Locale.US, "%d:%02d:00 %s", h12, c.get(Calendar.MINUTE), if (h >= 12) "PM" else "AM")
             val mins = ((ms - now.timeInMillis) / 60000).toInt()
-            val rem = if (mins / 1440 > 0) String.format(Locale.US, "%dd %02dh", mins / 1440, (mins % 1440) / 60)
-                      else String.format(Locale.US, "%02dh %02dm", mins / 60, mins % 60)
+            val rem = if (mins / 1440 > 0) String.format(Locale.US, "%dd %02dh 00m 00s", mins / 1440, (mins % 1440) / 60)
+                      else String.format(Locale.US, "%02dh %02dm 00s", mins / 60, mins % 60)
             val col = try { Color.parseColor(firstNonEmpty(e.s("color"), "#f0a500")) } catch (x: Exception) { Color.parseColor("#f0a500") }
             ExamRow(firstNonEmpty(e.s("name"), "$phase Examination"), phase.uppercase(Locale.US) + " · " + whenText, rem, col)
         }
@@ -543,7 +543,7 @@ object ScheduleRepo {
     private fun clock12(m: Int): String {
         val h = m / 60
         val h12 = if (h % 12 == 0) 12 else h % 12
-        return String.format(Locale.US, "%d:%02d %s", h12, m % 60, if (h >= 12) "PM" else "AM")
+        return String.format(Locale.US, "%d:%02d:00 %s", h12, m % 60, if (h >= 12) "PM" else "AM")
     }
 
     private fun otherSemIds(ctx: Context, sem: Int): Set<String> {
