@@ -9,8 +9,16 @@ function isAssignment(data) {
   return !!data && data.type === "assignment";
 }
 
+// Anything marked as a test never goes out to students.
+function isTest(data) {
+  if (!data) return false;
+  if (data.test === true || data.isTest === true) return true;
+  const label = String(data.name || data.title || "").trim();
+  return /^\[?\s*(test|testing|sample|dummy)\b/i.test(label);
+}
+
 function assignmentChanged(before, after) {
-  if (!isAssignment(after)) return false;
+  if (!isAssignment(after) || isTest(after)) return false;
   if (!isAssignment(before)) return true;
   const fields = ["name", "title", "description", "deadline", "subjectId", "link"];
   return fields.some((key) => (before[key] ?? "") !== (after[key] ?? ""));

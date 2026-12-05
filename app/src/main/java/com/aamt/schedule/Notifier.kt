@@ -117,6 +117,7 @@ object Notifier {
             if (lines.size > 6) st.setSummaryText("+${lines.size - 6} more")
             b.setContentTitle("AAMT Schedule · ${lines.size} new updates").setContentText(lines[0]).setStyle(st)
         }
-        try { NotificationManagerCompat.from(ctx).notify(4242, b.build()) } catch (e: SecurityException) { }
+        // own id range: 4242 belongs to the "AAMT Schedule - live" notification, which this must never replace
+        try { NotificationManagerCompat.from(ctx).notify(5000 + (System.currentTimeMillis() % 100000).toInt(), b.setGroup("aamt_updates").build()) } catch (e: SecurityException) { }
     }
 }
