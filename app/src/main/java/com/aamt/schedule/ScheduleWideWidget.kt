@@ -116,13 +116,13 @@ class ScheduleWideWidget : AppWidgetProvider() {
             }
             val done = HashSet<String>(prefs.getStringSet("done", emptySet<String>()) ?: emptySet<String>())
             val marks = try { ScheduleRepo.marks(ctx, sem, done) } catch (e: Exception) { null }
+            val counts = try { ScheduleRepo.dayCounts(ctx, sem, done) } catch (e: Exception) { emptyMap<String, IntArray>() }
             val closed = try { ScheduleRepo.closureMap(ctx, sem, dks) } catch (e: Exception) { emptyMap<String, String>() }
             val todayKey = ScheduleRepo.dateKey(now)
             for (n in 0 until 42) {
                 val id = ctx.resources.getIdentifier("w${n + 1}", "id", ctx.packageName)
                 val d = cells[n]; val dk = dks[n]
                 val inMonth = d.get(Calendar.MONTH) == view.get(Calendar.MONTH)
-                v.setTextViewText(id, d.get(Calendar.DAY_OF_MONTH).toString())
                 v.setInt(id, "setBackgroundResource", when {
                     dk == todayKey -> R.drawable.cal_today
                     closed.containsKey(dk) -> R.drawable.cal_closed
@@ -130,11 +130,13 @@ class ScheduleWideWidget : AppWidgetProvider() {
                     marks != null && marks.items.contains(dk) -> R.drawable.cal_item
                     else -> R.drawable.cal_none
                 })
-                v.setTextColor(id, Color.parseColor(when {
+                val numCol = Color.parseColor(when {
                     dk == todayKey -> "#0F1D38"
                     inMonth -> "#FFFFFF"
                     else -> "#4A5A7A"
-                }))
+                })
+                v.setTextColor(id, numCol)
+                v.setTextViewText(id, ScheduleRepo.dayCell(d.get(Calendar.DAY_OF_MONTH), counts[dk], numCol))
             }
             fun nav(code: Int, delta: Int) = PendingIntent.getBroadcast(ctx, code,
                 Intent(ctx, ScheduleWideWidget::class.java).setAction(ACTION_NAV).putExtra("delta", delta), flags)

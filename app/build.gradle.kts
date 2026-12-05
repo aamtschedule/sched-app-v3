@@ -16,6 +16,21 @@ android {
         versionName = "4.6"
     }
     buildFeatures { buildConfig = true }
+    // One fixed key for every build, so new APKs update the installed app instead of conflicting.
+    val aamtKeystore = file("aamt.jks")
+    if (aamtKeystore.exists()) {
+        signingConfigs {
+            create("aamt") {
+                storeFile = aamtKeystore
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS") ?: "aamt"
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+        buildTypes {
+            getByName("debug") { signingConfig = signingConfigs.getByName("aamt") }
+        }
+    }
     flavorDimensions += "edition"
     productFlavors {
         create("public") {

@@ -574,6 +574,55 @@ object ScheduleRepo {
         return Marks(items, exams)
     }
 
+    /** Per date: [tasks/assignments due, events, exams]. Done tasks are not counted. */
+    fun dayCounts(ctx: Context, sem: Int, done: Set<String>): Map<String, IntArray> {
+        val other = otherSemIds(ctx, sem)
+        val out = HashMap<String, IntArray>()
+        fun bump(dk: String, i: Int) { if (dk.isNotEmpty()) out.getOrPut(dk) { IntArray(3) }[i]++ }
+        val events = arr(ctx, "events")
+        for (i in 0 until events.length()) {
+            val e = events.getJSONObject(i)
+            val sid = e.s("subjectId")
+            if (sid.isNotEmpty() && other.contains(sid)) continue
+            if (e.s("type") == "event") bump(e.s("eventDate"), 1)
+            else if (!done.contains(e.s("id"))) bump(e.s("deadline"), 0)
+        }
+        val ex = arr(ctx, "examDates")
+        for (i in 0 until ex.length()) {
+            val e = ex.getJSONObject(i)
+            val semV = e.s("semester")
+            if (semV.isNotEmpty() && semV.toIntOrNull() != sem) continue
+            bump(e.s("date"), 2)
+        }
+        return out
+    }
+
+    /** Day number with one coloured dot per task (orange), event (blue) and exam (red) underneath. */
+    fun dayCell(day: Int, counts: IntArray?, numColor: Int): CharSequence {
+        val sb = android.text.SpannableStringBuilder(day.toString())
+        sb.setSpan(android.text.style.ForegroundColorSpan(numColor), 0, sb.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.append("\n")
+        val from = sb.length
+        val cols = intArrayOf(Color.parseColor("#F2590D"), Color.parseColor("#5B8CFF"), Color.parseColor("#FF5C5C"))
+        var shown = 0
+        if (counts != null) for (k in 0..2) for (n in 0 until counts[k]) {
+            if (shown >= 4) break
+            val a = sb.length
+            sb.append("\u25CF")
+            sb.setSpan(android.text.style.ForegroundColorSpan(cols[k]), a, sb.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            shown++
+        }
+        val total = counts?.sum() ?: 0
+        if (total > 4) {
+            val a = sb.length
+            sb.append("+")
+            sb.setSpan(android.text.style.ForegroundColorSpan(Color.parseColor("#9FB0CF")), a, sb.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        if (shown == 0) sb.append(" ")
+        sb.setSpan(android.text.style.RelativeSizeSpan(0.55f), from, sb.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return sb
+    }
+
     /** Dates that have no classes (suspension, or every class of the day cancelled) -> reason. */
     fun closureMap(ctx: Context, sem: Int, dks: List<String>): Map<String, String> {
         val out = HashMap<String, String>()

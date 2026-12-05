@@ -239,6 +239,7 @@ class ScheduleWidget : AppWidgetProvider() {
                 dks.add(ScheduleRepo.dateKey(d))
             }
             val marks = ScheduleRepo.marks(ctx, sem, done)
+            val counts = try { ScheduleRepo.dayCounts(ctx, sem, done) } catch (e: Exception) { emptyMap<String, IntArray>() }
             val closed = ScheduleRepo.closureMap(ctx, sem, dks)
             val todayKey = ScheduleRepo.dateKey(now)
             val selKey = prefs.getString("calSel", todayKey) ?: todayKey
@@ -247,7 +248,6 @@ class ScheduleWidget : AppWidgetProvider() {
                 val d = cells[n]
                 val dk = dks[n]
                 val inMonth = d.get(Calendar.MONTH) == view.get(Calendar.MONTH)
-                v.setTextViewText(id, d.get(Calendar.DAY_OF_MONTH).toString())
                 val bg = when {
                     dk == todayKey -> R.drawable.cal_today
                     dk == selKey -> R.drawable.cal_sel
@@ -257,11 +257,13 @@ class ScheduleWidget : AppWidgetProvider() {
                     else -> R.drawable.cal_none
                 }
                 v.setInt(id, "setBackgroundResource", bg)
-                v.setTextColor(id, Color.parseColor(when {
+                val numCol = Color.parseColor(when {
                     dk == todayKey -> "#0F1D38"
                     inMonth -> "#FFFFFF"
                     else -> "#4A5A7A"
-                }))
+                })
+                v.setTextColor(id, numCol)
+                v.setTextViewText(id, ScheduleRepo.dayCell(d.get(Calendar.DAY_OF_MONTH), counts[dk], numCol))
                 v.setOnClickPendingIntent(id, PendingIntent.getBroadcast(ctx, 200 + n,
                     Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_CALSEL).putExtra("dk", dk), flags))
             }
