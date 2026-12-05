@@ -91,11 +91,7 @@ object AlarmScheduler {
         return null
     }
 
-    private fun fmt12(m: Int): String {
-        val h = m / 60
-        val h12 = if (h % 12 == 0) 12 else h % 12
-        return String.format(Locale.US, "%d:%02d:00 %s", h12, m % 60, if (h >= 12) "PM" else "AM")
-    }
+    private fun fmt12(m: Int): String = TimeFmt.clock(m)
 
     fun reschedule(ctx: Context, after: Long = System.currentTimeMillis()) {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -134,7 +130,7 @@ object AlarmScheduler {
             p.edit().putString("alarm_next_text", "Unable to schedule the next alarm").apply()
             return
         }
-        val whenText = SimpleDateFormat("EEE h:mm:ss a", Locale.getDefault()).format(Date(f.at))
+        val whenText = TimeFmt.dayClock(f.at)
         p.edit().putString("alarm_next_text",
             "${f.cls.id} · class at ${fmt12(f.cls.start)} · rings $whenText").apply()
     }

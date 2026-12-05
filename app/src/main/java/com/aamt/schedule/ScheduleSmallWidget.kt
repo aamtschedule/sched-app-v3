@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Build
-import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
 import java.util.Calendar
@@ -30,22 +29,7 @@ class ScheduleSmallWidget : AppWidgetProvider() {
     }
 
     companion object {
-        private fun fmt12(m: Int): String {
-            val h = m / 60
-            val h12 = if (h % 12 == 0) 12 else h % 12
-            return String.format(Locale.US, "%d:%02d:00 %s", h12, m % 60, if (h >= 12) "PM" else "AM")
-        }
-
-        fun words(t: Int): String {
-            val h = t / 60
-            val m = t % 60
-            return when {
-                h > 0 && m > 0 -> "${h}h ${m}m 00s"
-                h > 0 -> "${h}h 00m 00s"
-                m > 0 -> "${m}m 00s"
-                else -> "00m 00s"
-            }
-        }
+        private fun fmt12(m: Int): String = TimeFmt.clock(m)
 
         fun render(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)
@@ -62,9 +46,17 @@ class ScheduleSmallWidget : AppWidgetProvider() {
             val v = RemoteViews(ctx.packageName, R.layout.widget_small)
             v.setViewVisibility(R.id.sProgress, View.GONE)
             v.setViewVisibility(R.id.sNext, View.GONE)
-            v.setViewVisibility(R.id.sCountdown, View.GONE)
-            fun show(label: String, code: String, desc: String, meta: String, color: Int) {
-                v.setTextViewText(R.id.sLabel, label); v.setTextColor(R.id.sLabel, color)
+            // label = static text; when [targetMs] is given the label becomes a live per-second countdown
+            fun show(label: String, code: String, desc: String, meta: String, color: Int,
+                     targetMs: Long? = null, fmt: String = "%s") {
+                if (targetMs != null && targetMs > now.timeInMillis) {
+                    v.setViewVisibility(R.id.sLabel, View.GONE)
+                    TimeFmt.countdown(v, R.id.sTimer, targetMs, fmt, color)
+                } else {
+                    TimeFmt.stopCountdown(v, R.id.sTimer)
+                    v.setViewVisibility(R.id.sLabel, View.VISIBLE)
+                    v.setTextViewText(R.id.sLabel, label); v.setTextColor(R.id.sLabel, color)
+                }
                 v.setTextViewText(R.id.sCode, code); v.setTextColor(R.id.sCode, color)
                 v.setTextViewText(R.id.sDesc, desc)
                 v.setTextViewText(R.id.sMeta, meta)
@@ -72,13 +64,9 @@ class ScheduleSmallWidget : AppWidgetProvider() {
             when {
                 t.closure != null -> show("NO CLASSES", "Suspended", t.closure, "", grey)
                 current != null -> {
-                    show("CURRENT CLASS · TIME LEFT", current.id, current.desc,
+                    show("NOW", current.id, current.desc,
                         listOf(current.room, fmt12(current.start) + " – " + fmt12(current.end)).filter { it.isNotEmpty() }.joinToString(" · "),
-                        current.color)
-                    val endAt = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, current.end / 60); set(Calendar.MINUTE, current.end % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-                    v.setChronometer(R.id.sCountdown, SystemClock.elapsedRealtime() + (endAt - System.currentTimeMillis()).coerceAtLeast(0), "%s remaining", true)
-                    if (Build.VERSION.SDK_INT >= 24) v.setChronometerCountDown(R.id.sCountdown, true)
-                    v.setViewVisibility(R.id.sCountdown, View.VISIBLE)
+                        current.color, TimeFmt.atMinute(now, current.end), "NOW · %s LEFT")
                     val pct = ((nowMin - current.start) * 100 / (current.end - current.start).coerceAtLeast(1)).coerceIn(0, 100)
                     v.setViewVisibility(R.id.sProgress, View.VISIBLE)
                     v.setProgressBar(R.id.sProgress, 100, pct, false)
@@ -89,14 +77,9 @@ class ScheduleSmallWidget : AppWidgetProvider() {
                         v.setTextViewText(R.id.sNext, "THEN  ${next.id} · ${fmt12(next.start)}")
                     }
                 }
-                next != null -> {
-                    show("UPCOMING CLASS", next.id, next.desc,
-                        listOf(next.room, fmt12(next.start) + " – " + fmt12(next.end)).filter { it.isNotEmpty() }.joinToString(" · "), next.color)
-                    val startAt = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, next.start / 60); set(Calendar.MINUTE, next.start % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-                    v.setChronometer(R.id.sCountdown, SystemClock.elapsedRealtime() + (startAt - System.currentTimeMillis()).coerceAtLeast(0), "Starts in %s", true)
-                    if (Build.VERSION.SDK_INT >= 24) v.setChronometerCountDown(R.id.sCountdown, true)
-                    v.setViewVisibility(R.id.sCountdown, View.VISIBLE)
-                }
+                next != null -> show("NEXT", next.id, next.desc,
+                    listOf(next.room, fmt12(next.start) + " – " + fmt12(next.end)).filter { it.isNotEmpty() }.joinToString(" · "),
+                    next.color, TimeFmt.atMinute(now, next.start), "NEXT · IN %s")
                 else -> show("TODAY", if (t.classes.isEmpty()) "No classes" else "All done", "", "", grey)
             }
             v.setOnClickPendingIntent(R.id.sRoot, PendingIntent.getActivity(ctx, 70,

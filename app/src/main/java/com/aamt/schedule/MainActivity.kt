@@ -33,7 +33,9 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private lateinit var bar: LinearLayout
-    private lateinit var handle: TextView
+    private lateinit var handle: LinearLayout
+    private lateinit var handleIcon: ImageView
+    private lateinit var handleText: TextView
 
     private fun toolBtn(icon: Int, label: String, onClick: () -> Unit): View {
         val col = LinearLayout(this)
@@ -64,10 +66,17 @@ class MainActivity : Activity() {
         area.orientation = LinearLayout.VERTICAL
         area.setBackgroundColor(Color.parseColor("#0F1D38"))
 
-        handle = TextView(this)
+        handle = LinearLayout(this)
+        handle.orientation = LinearLayout.HORIZONTAL
         handle.gravity = Gravity.CENTER
-        handle.setTextColor(Color.parseColor("#6F82A6"))
-        handle.textSize = 10f
+        handleIcon = ImageView(this)
+        handleIcon.setColorFilter(Color.parseColor("#6F82A6"))
+        handle.addView(handleIcon, LinearLayout.LayoutParams(dp(14), dp(14)))
+        handleText = TextView(this)
+        handleText.setTextColor(Color.parseColor("#6F82A6"))
+        handleText.textSize = 10f
+        handleText.text = "  tools"
+        handle.addView(handleText, LinearLayout.LayoutParams(-2, -2))
         handle.setOnClickListener { setBarCollapsed(bar.visibility == View.VISIBLE) }
         area.addView(handle, LinearLayout.LayoutParams(-1, dp(18)))
 
@@ -95,7 +104,8 @@ class MainActivity : Activity() {
 
     private fun setBarCollapsed(c: Boolean) {
         bar.visibility = if (c) View.GONE else View.VISIBLE
-        handle.text = if (c) "▲  tools" else "▼"
+        handleIcon.setImageResource(if (c) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down)
+        handleText.visibility = if (c) View.VISIBLE else View.GONE
         getSharedPreferences("prefs", MODE_PRIVATE).edit().putBoolean("barCollapsed", c).apply()
     }
 

@@ -57,8 +57,10 @@
                 android:paddingTop="4dp"
                 android:paddingBottom="4dp"
                 android:text="Refresh"
+                android:drawableLeft="@drawable/ic_widget_refresh"
+                android:drawablePadding="4dp"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
             <TextView
                 android:id="@+id/notesBtn"
@@ -71,6 +73,8 @@
                 android:paddingTop="4dp"
                 android:paddingBottom="4dp"
                 android:text="Notes"
+                android:drawableLeft="@drawable/ic_widget_notes"
+                android:drawablePadding="4dp"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -90,30 +94,39 @@
         </LinearLayout>
     </LinearLayout>
 
-    <Chronometer
-        android:id="@+id/nextCountdown"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:textColor="#9FB0CF"
-        android:textSize="11sp"
-        android:format="Starts in %s"
-        android:visibility="gone" />
-    <TextView
+    <LinearLayout
         android:id="@+id/nextLine"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:background="@drawable/card_class"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
         android:paddingLeft="10dp"
         android:paddingRight="10dp"
         android:paddingTop="6dp"
-        android:paddingBottom="6dp"
-        android:maxLines="1"
-        android:ellipsize="end"
-        android:textColor="#9FB0CF"
-        android:textSize="12sp"
-        android:textStyle="bold" />
+        android:paddingBottom="6dp">
+        <TextView
+            android:id="@+id/nextText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textColor="#9FB0CF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+        <Chronometer
+            android:id="@+id/nextTimer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="6dp"
+            android:fontFamily="monospace"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+    </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -194,19 +207,13 @@
             android:padding="10dp"
             android:background="@drawable/card_now"
             android:visibility="gone">
-            <TextView
-                android:id="@+id/nowLabel"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:textSize="10sp"
-                android:textStyle="bold" />
             <Chronometer
-                android:id="@+id/nowCountdown"
+                android:id="@+id/nowTimer"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                android:format="%s" />
+                android:fontFamily="monospace"
+                android:textSize="11sp"
+                android:textStyle="bold" />
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -287,6 +294,15 @@
                 android:textColor="#FFFFFF"
                 android:textSize="12sp"
                 android:textStyle="bold" />
+            <Chronometer
+                android:id="@+id/examTimer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
         <ListView
             android:id="@+id/listToday"
@@ -375,14 +391,13 @@
             android:layout_marginTop="4dp"
             android:orientation="horizontal"
             android:gravity="center_vertical">
-            <TextView
+            <ImageView
                 android:id="@+id/calPrev"
                 android:layout_width="40dp"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:text="‹"
-                android:textColor="#FFFFFF"
-                android:textSize="22sp" />
+                android:layout_height="28dp"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_chevron_left" />
             <TextView
                 android:id="@+id/calTitle"
                 android:layout_width="0dp"
@@ -392,14 +407,13 @@
                 android:textColor="#FFFFFF"
                 android:textSize="14sp"
                 android:textStyle="bold" />
-            <TextView
+            <ImageView
                 android:id="@+id/calNext"
                 android:layout_width="40dp"
-                android:layout_height="wrap_content"
-                android:gravity="center"
-                android:text="›"
-                android:textColor="#FFFFFF"
-                android:textSize="22sp" />
+                android:layout_height="28dp"
+                android:padding="6dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_chevron_right" />
         </LinearLayout>
         <LinearLayout
             android:layout_width="match_parent"

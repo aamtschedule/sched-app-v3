@@ -18,10 +18,10 @@ data class Cls(
     val room: String, val prof: String, val start: Int, val end: Int
 )
 data class Today(val classes: List<Cls>, val closure: String?, val cancelled: List<Cls> = emptyList())
-data class ExamInfo(val phase: String, val name: String, val remaining: String)
+data class ExamInfo(val phase: String, val name: String, val remaining: String, val atMs: Long = 0L)
 data class TaskItem(val id: String, val title: String, val sub: String, val chip: String,
                     val chipColor: Int, val color: Int, val isEvent: Boolean)
-data class ExamRow(val title: String, val sub: String, val remaining: String, val color: Int)
+data class ExamRow(val title: String, val sub: String, val remaining: String, val color: Int, val atMs: Long = 0L)
 
 object ScheduleRepo {
     private const val PROJECT = "schedule-3f07b"
@@ -415,9 +415,9 @@ object ScheduleRepo {
         val d = mins / 1440
         val h = (mins % 1440) / 60
         val m = mins % 60
-        val rem = if (d > 0) String.format(Locale.US, "%dd %02dh %02dm 00s", d, h, m)
-                  else String.format(Locale.US, "%02dh %02dm 00s", h, m)
-        return ExamInfo(phase.uppercase(Locale.US), name, rem)
+        val rem = if (d > 0) String.format(Locale.US, "%dd %02dh %02dm", d, h, m)
+                  else String.format(Locale.US, "%02dh %02dm", h, m)
+        return ExamInfo(phase.uppercase(Locale.US), name, rem, first.first)
     }
 
     // ---------- tasks tab (assignments, bring/review, events) ----------
@@ -521,12 +521,12 @@ object ScheduleRepo {
             val h = c.get(Calendar.HOUR_OF_DAY)
             val h12 = if (h % 12 == 0) 12 else h % 12
             val whenText = MONTHS[c.get(Calendar.MONTH)] + " " + c.get(Calendar.DAY_OF_MONTH) + " · " +
-                String.format(Locale.US, "%d:%02d:00 %s", h12, c.get(Calendar.MINUTE), if (h >= 12) "PM" else "AM")
+                String.format(Locale.US, "%d:%02d:%02d %s", h12, c.get(Calendar.MINUTE), c.get(Calendar.SECOND), if (h >= 12) "PM" else "AM")
             val mins = ((ms - now.timeInMillis) / 60000).toInt()
-            val rem = if (mins / 1440 > 0) String.format(Locale.US, "%dd %02dh 00m 00s", mins / 1440, (mins % 1440) / 60)
-                      else String.format(Locale.US, "%02dh %02dm 00s", mins / 60, mins % 60)
+            val rem = if (mins / 1440 > 0) String.format(Locale.US, "%dd %02dh", mins / 1440, (mins % 1440) / 60)
+                      else String.format(Locale.US, "%02dh %02dm", mins / 60, mins % 60)
             val col = try { Color.parseColor(firstNonEmpty(e.s("color"), "#f0a500")) } catch (x: Exception) { Color.parseColor("#f0a500") }
-            ExamRow(firstNonEmpty(e.s("name"), "$phase Examination"), phase.uppercase(Locale.US) + " · " + whenText, rem, col)
+            ExamRow(firstNonEmpty(e.s("name"), "$phase Examination"), phase.uppercase(Locale.US) + " · " + whenText, rem, col, ms)
         }
     }
 
@@ -540,11 +540,7 @@ object ScheduleRepo {
         return c
     }
 
-    private fun clock12(m: Int): String {
-        val h = m / 60
-        val h12 = if (h % 12 == 0) 12 else h % 12
-        return String.format(Locale.US, "%d:%02d:00 %s", h12, m % 60, if (h >= 12) "PM" else "AM")
-    }
+    private fun clock12(m: Int): String = TimeFmt.clock(m)
 
     private fun otherSemIds(ctx: Context, sem: Int): Set<String> {
         val out = HashSet<String>()
@@ -616,7 +612,7 @@ object ScheduleRepo {
             if (e.s("date") != dk) continue
             val semV = e.s("semester")
             if (semV.isNotEmpty() && semV.toIntOrNull() != sem) continue
-            out.add("Exam: " + firstNonEmpty(e.s("name"), firstNonEmpty(e.s("examType"), "Exam")) + " · " + firstNonEmpty(e.s("time"), "08:00"))
+            out.add("Exam: " + firstNonEmpty(e.s("name"), firstNonEmpty(e.s("examType"), "Exam")) + " · " + TimeFmt.clockFromHm(firstNonEmpty(e.s("time"), "08:00")))
         }
         if (out.isEmpty()) out.add("Nothing scheduled")
         return out

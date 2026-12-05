@@ -2,56 +2,80 @@ package com.aamt.schedule
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.app.Dialog
+import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.Spannable
+import android.text.SpannableStringBuilder
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.util.Linkify
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.io.File
+import java.util.Calendar
 import java.util.Locale
 
 /**
- * Notes per subject, built into the schedule app.
- * Screen 0: subjects grid  ->  screen 1: that subject's notes  ->  screen 2: editor.
- * Everything autosaves to a private file, so nothing is lost when the app is closed.
+ * Notes + class modules per subject.
+ *   screen 0  subjects
+ *   screen 1  one subject: tab "Notes" / tab "Modules" (uploaded files)
+ *   screen 2  one note: READ-ONLY by default, tap Edit to change it
+ * Everything autosaves to private files, so nothing is lost when the app closes.
  */
 class NotesActivity : Activity() {
 
     private class Subj(val id: String, val desc: String, val color: Int, val other: Boolean)
+    private class SheetItem(val icon: Int, val title: String, val sub: String?, val tint: Int, val action: () -> Unit)
 
     private val BG = Color.parseColor("#050A15")
     private val CARD = Color.parseColor("#0B1630")
+    private val CARD2 = Color.parseColor("#102043")
     private val STROKE = Color.parseColor("#1B2A4A")
     private val MUTED = Color.parseColor("#9FB0CF")
     private val DIM = Color.parseColor("#6F82A6")
     private val INK = Color.parseColor("#0F1D38")
+    private val BODY = Color.parseColor("#E6EEFF")
     private val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
     private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
+    private val REQ_UPLOAD = 21
+    private val REQ_IMPORT = 22
 
     private lateinit var prefs: SharedPreferences
     private lateinit var holder: FrameLayout
@@ -59,14 +83,18 @@ class NotesActivity : Activity() {
     private var screen = 0
     private var cur: Subj? = null
     private var curNote: JSONObject? = null
+    private var tab = 0                       // 0 notes, 1 modules
+    private var editing = false
     private var query = ""
-    private var editMode = false
-    private val REQUEST_MODULE = 7314
     private var listBox: LinearLayout? = null
-    private var saveStatus: TextView? = null
+    private var saveText: TextView? = null
+    private var saveIcon: ImageView? = null
     private var counter: TextView? = null
     private var titleBox: EditText? = null
     private var bodyBox: EditText? = null
+    private var readBody: TextView? = null
+    private var busyEdit = false
+    private var newlineAt = -1
     private val handler = Handler(Looper.getMainLooper())
     private val saver = Runnable { flush() }
 
@@ -95,6 +123,25 @@ class NotesActivity : Activity() {
         return p
     }
 
+    private fun ripple(v: View) {
+        v.foreground = RippleDrawable(ColorStateList.valueOf(Color.parseColor("#22FFFFFF")), null, ColorDrawable(Color.WHITE))
+    }
+
+    /** Vector icon button/image. [size] is the glyph size; the touch target is size + 2 * pad. */
+    private fun icon(res: Int, tint: Int, size: Int = 22, pad: Int = 9, desc: String = "", onClick: (() -> Unit)? = null): ImageView {
+        val v = ImageView(this)
+        v.setImageResource(res)
+        v.setColorFilter(tint)
+        v.contentDescription = desc
+        v.scaleType = ImageView.ScaleType.FIT_CENTER
+        v.setPadding(dp(pad), dp(pad), dp(pad), dp(pad))
+        v.layoutParams = LinearLayout.LayoutParams(dp(size + pad * 2), dp(size + pad * 2))
+        if (onClick != null) { v.isClickable = true; v.setOnClickListener { onClick() }; ripple(v) }
+        return v
+    }
+
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+
     // ------------------------------------------------------------------ lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,33 +165,34 @@ class NotesActivity : Activity() {
     }
 
     private fun handleIntent(i: Intent?, first: Boolean) {
-        if (i != null && i.action == Intent.ACTION_SEND) {
-            val txt = i.getStringExtra(Intent.EXTRA_TEXT)
+        if (i != null && (i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_VIEW)) {
+            val stream: Uri? = if (i.action == Intent.ACTION_VIEW) i.data else
+                (if (android.os.Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                else @Suppress("DEPRECATION") i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            val txt = if (stream != null) readText(stream) else i.getStringExtra(Intent.EXTRA_TEXT)
             if (!txt.isNullOrBlank()) {
                 if (first) showGrid()
-                importText(txt, null)
+                importRaw(txt, null)
                 return
             }
+            if (stream != null) { if (first) showGrid(); toast("That file is not an AAMT note"); return }
         }
         val want = i?.getStringExtra("subject") ?: ""
         val s = subjects.firstOrNull { it.id == want }
         if (s != null) openSubject(s) else showGrid()
     }
 
-    override fun onPause() {
-        flush()
-        super.onPause()
-    }
+    private fun readText(uri: Uri): String? = try {
+        contentResolver.openInputStream(uri)?.use { it.readBytes().take(8 * 1024 * 1024).toByteArray().toString(Charsets.UTF_8) }
+    } catch (e: Exception) { null }
 
-    override fun onStop() {
-        flush()
-        super.onStop()
-    }
+    override fun onPause() { flush(); super.onPause() }
+    override fun onStop() { flush(); super.onStop() }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when (screen) {
-            2 -> leaveEditor()
+            2 -> if (editing) leaveEditor() else { flush(); showSubject() }
             1 -> showGrid()
             else -> super.onBackPressed()
         }
@@ -201,17 +249,25 @@ class NotesActivity : Activity() {
         NotesStore.load(this).put(id, fresh)
     }
 
-    private fun newNoteObj(title: String, body: String): JSONObject {
+    private fun newId(): String = System.currentTimeMillis().toString() + (Math.random() * 1000).toInt()
+
+    private fun newNoteObj(title: String, body: String, classDate: String = NoteDates.today()): JSONObject {
         val now = System.currentTimeMillis()
-        return JSONObject().put("id", now.toString() + (Math.random() * 1000).toInt())
-            .put("ts", now).put("created", now).put("title", title).put("body", body)
+        val id = newId()
+        return JSONObject().put("id", id).put("uid", id).put("ts", now).put("created", now)
+            .put("classDate", classDate).put("title", title).put("body", body)
     }
+
+    private fun uidOf(n: JSONObject): String = n.optString("uid").ifEmpty { n.optString("id") }
+
+    private fun classDateOf(n: JSONObject): String =
+        n.optString("classDate").ifEmpty { NoteDates.key(n.optLong("created", n.optLong("ts"))) }
 
     private fun titleOf(n: JSONObject): String {
         val t = n.optString("title").trim()
         if (t.isNotEmpty()) return t
         val first = n.optString("body").lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
-        return first?.take(60) ?: "Untitled note"
+        return first?.removePrefix("# ")?.removePrefix("## ")?.take(60) ?: "Untitled note"
     }
 
     private fun removeNote(id: String, noteId: String) {
@@ -219,109 +275,338 @@ class NotesActivity : Activity() {
         for (i in 0 until a.length()) if (a.getJSONObject(i).optString("id") == noteId) { a.remove(i); break }
     }
 
-    private fun stamp(ms: Long): String = SimpleDateFormat("MMM d, yyyy · h:mm:ss a", Locale.getDefault()).format(Date(ms))
-
-    private fun label(s: Subj) = s.id + (if (s.desc.isNotEmpty() && s.id != "GENERAL") " — " + s.desc else "")
+    private fun label(s: Subj) = s.id + (if (s.desc.isNotEmpty() && s.id != "GENERAL") " \u2014 " + s.desc else "")
 
     private fun flush() {
         handler.removeCallbacks(saver)
         NotesStore.save(this)
-        saveStatus?.text = "Saved ✓"
+        setSaveState(false)
     }
 
     private fun markDirty() {
-        saveStatus?.text = "Saving…"
+        setSaveState(true)
         handler.removeCallbacks(saver)
         handler.postDelayed(saver, 500)
     }
 
+    private fun setSaveState(saving: Boolean) {
+        saveText?.text = if (saving) "Saving\u2026" else "Saved"
+        saveIcon?.visibility = if (saving) View.GONE else View.VISIBLE
+    }
+
+    // ------------------------------------------------------------------ bottom sheet + dialogs
+
+    private fun sheet(title: String, items: List<SheetItem>) {
+        val d = Dialog(this)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(dp(10), dp(10), dp(10), dp(20))
+        val g = GradientDrawable()
+        g.setColor(CARD)
+        val r = dp(22).toFloat()
+        g.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        g.setStroke(dp(1), STROKE)
+        col.background = g
+        val grip = View(this)
+        grip.background = rounded(STROKE, 3)
+        col.addView(grip, LinearLayout.LayoutParams(dp(38), dp(4)).also { it.gravity = Gravity.CENTER_HORIZONTAL; it.bottomMargin = dp(10) })
+        if (title.isNotEmpty()) {
+            val t = tv(title, 13f, MUTED, true)
+            t.maxLines = 1
+            t.ellipsize = TextUtils.TruncateAt.END
+            t.setPadding(dp(10), 0, dp(10), dp(8))
+            col.addView(t)
+        }
+        for (item in items) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(8), dp(10), dp(8), dp(10))
+            ripple(row)
+            val box = FrameLayout(this)
+            box.background = rounded((item.tint and 0x00FFFFFF) or (0x26 shl 24), 12)
+            val ic = ImageView(this)
+            ic.setImageResource(item.icon)
+            ic.setColorFilter(item.tint)
+            box.addView(ic, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            row.addView(box, LinearLayout.LayoutParams(dp(42), dp(42)))
+            val txt = LinearLayout(this)
+            txt.orientation = LinearLayout.VERTICAL
+            txt.addView(tv(item.title, 15f, Color.WHITE, true))
+            if (item.sub != null) txt.addView(tv(item.sub, 12f, MUTED))
+            row.addView(txt, lp(0, WRAP, 1f, 12))
+            val act = item.action
+            row.setOnClickListener { d.dismiss(); act() }
+            col.addView(row)
+        }
+        d.setContentView(col)
+        d.window?.let { w ->
+            w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT)
+            w.setGravity(Gravity.BOTTOM)
+        }
+        d.show()
+    }
+
+    private fun confirm(title: String, msg: String, yes: String, onYes: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(msg)
+            .setPositiveButton(yes) { _, _ -> onYes() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     // ------------------------------------------------------------------ share / import
 
-    private val FOOT = Regex("\\s*—\\s*AAMT Schedule\\s*·\\s*(\\S+)\\s*$")
-    private val SEP = "\n\n────────\n\n"
-
-    private fun shareText(s: Subj, n: JSONObject): String {
-        val sb = StringBuilder()
-        sb.append(label(s)).append("\n")
-        sb.append("AAMT Note: ").append(titleOf(n)).append("\n")
-        sb.append("Created: ").append(stamp(n.optLong("created", n.optLong("ts")))).append("\n")
-        sb.append("Updated: ").append(stamp(n.optLong("ts", n.optLong("created")))).append("\n\n")
-        sb.append(n.optString("body").trim()).append("\n\n")
-        sb.append("— AAMT Schedule · ").append(s.id)
-        return sb.toString()
-    }
+    private fun sharedOf(n: JSONObject) = SharedNote(uidOf(n), n.optString("title").ifBlank { titleOf(n) }, n.optString("body"),
+        classDateOf(n), n.optLong("created", n.optLong("ts")), n.optLong("ts"))
 
     private fun send(text: String, subject: String) {
         val i = Intent(Intent.ACTION_SEND)
         i.type = "text/plain"
         i.putExtra(Intent.EXTRA_SUBJECT, subject)
         i.putExtra(Intent.EXTRA_TEXT, text)
-        i.clipData = android.content.ClipData.newPlainText(subject, text)
-        startActivity(Intent.createChooser(i, "Share note with classmates"))
+        i.clipData = ClipData.newPlainText(subject, text)
+        startActivity(Intent.createChooser(i, "Share"))
     }
 
-    private fun shareNote(s: Subj, n: JSONObject) {
+    private fun noteText(s: Subj, n: JSONObject): String = NoteShare.toText(label(s), sharedOf(n), s.id)
+
+    private fun shareNoteText(s: Subj, n: JSONObject) {
         flush()
-        if (titleOf(n) == "Untitled note" && n.optString("body").isBlank()) { toast("Nothing to share yet"); return }
-        send(shareText(s, n), titleOf(n))
+        if (n.optString("title").isBlank() && n.optString("body").isBlank()) { toast("Nothing to share yet"); return }
+        send(noteText(s, n), titleOf(n))
     }
 
-    private fun shareAll(s: Subj) {
+    private fun shareFile(s: Subj, notes: List<JSONObject>) {
         flush()
-        val a = notesOf(s.id)
-        if (a.length() == 0) { toast("No notes to share"); return }
-        val parts = ArrayList<String>()
-        for (i in 0 until a.length()) parts.add(shareText(s, a.getJSONObject(i)))
-        send(parts.joinToString(SEP), label(s) + " notes")
+        if (notes.isEmpty()) { toast("No notes to share"); return }
+        try {
+            val dir = File(cacheDir, "share").apply { mkdirs() }
+            dir.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3600_000L) it.delete() }
+            val first = notes[0]
+            val base = if (notes.size == 1) NoteShare.safeName(titleOf(first)).ifEmpty { "note" } else "${notes.size}_notes"
+            val name = "${s.id}_${classDateOf(first)}_$base${NoteShare.EXT}"
+            val f = File(dir, name)
+            f.writeText(NoteShare.toJson(s.id, s.desc, notes.map { sharedOf(it) }))
+            val uri = FileProvider.getUriForFile(this, packageName + ".files", f)
+            val i = Intent(Intent.ACTION_SEND)
+            i.type = NoteShare.MIME
+            i.putExtra(Intent.EXTRA_STREAM, uri)
+            i.putExtra(Intent.EXTRA_SUBJECT, if (notes.size == 1) titleOf(first) else "${s.id} notes")
+            i.clipData = ClipData.newRawUri(name, uri)
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(i, "Share note file"))
+        } catch (e: Exception) { toast("Could not create the file") }
     }
 
-    /** Returns (subjectId or "", title, body). Understands text shared from this app or any plain text. */
-    private fun parseShared(chunk: String): Triple<String, String, String> {
-        var t = chunk.trim()
-        var sid = ""
-        val m = FOOT.find(t)
-        if (m != null) { sid = m.groupValues[1]; t = t.substring(0, m.range.first).trim() }
-        val lines = t.lines().toMutableList()
-        // Accept the legacy share header as well as the current dated format.
-        if (lines.isNotEmpty() && lines[0].startsWith("📘")) lines.removeAt(0)
-        if (sid.isNotEmpty() && lines.firstOrNull()?.startsWith(sid) == true) lines.removeAt(0)
-        var title = ""
-        if (lines.isNotEmpty() && (lines[0].startsWith("📝") || lines[0].startsWith("AAMT Note:"))) {
-            title = lines.removeAt(0).removePrefix("📝").removePrefix("AAMT Note:").trim()
-        }
-        while (lines.firstOrNull()?.let { it.startsWith("Updated: ") || it.startsWith("Created: ") } == true) lines.removeAt(0)
-        return Triple(sid, title, lines.joinToString("\n").trim())
+    private fun copyText(text: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("AAMT note", text))
+        toast("Copied")
     }
 
-    private fun importText(raw: String, forced: Subj?) {
-        val parsed = raw.split(SEP).map { it.trim() }.filter { it.isNotEmpty() }.map { parseShared(it) }
-        if (parsed.isEmpty()) { toast("Nothing to import"); return }
-        val sid = parsed.firstOrNull { it.first.isNotEmpty() }?.first ?: ""
-        val target = forced ?: subjects.firstOrNull { it.id == sid }
-        if (target != null) { doImport(target, parsed); return }
+    private fun shareNoteSheet(s: Subj, n: JSONObject) {
+        flush()
+        if (n.optString("title").isBlank() && n.optString("body").isBlank()) { toast("Nothing to share yet"); return }
+        sheet("Share \u201C${titleOf(n)}\u201D", listOf(
+            SheetItem(R.drawable.ic_share, "Share as message", "Readable text with the class date, any chat app", s.color) { shareNoteText(s, n) },
+            SheetItem(R.drawable.ic_file, "Share as note file", "${NoteDates.group(classDateOf(n))} \u00B7 opens straight into AAMT Schedule", s.color) { shareFile(s, listOf(n)) },
+            SheetItem(R.drawable.ic_copy, "Copy to clipboard", "Paste it anywhere", MUTED) { copyText(noteText(s, n)) }
+        ))
+    }
+
+    private fun shareAllSheet(s: Subj) {
+        flush()
+        val all = (0 until notesOf(s.id).length()).map { notesOf(s.id).getJSONObject(it) }
+        if (all.isEmpty()) { toast("No notes to share"); return }
+        sheet("Share all ${s.id} notes", listOf(
+            SheetItem(R.drawable.ic_share, "Share as message", "${all.size} notes as text", s.color) {
+                send(all.joinToString(NoteShare.SEP) { noteText(s, it) }, label(s) + " notes") },
+            SheetItem(R.drawable.ic_file, "Share as note file", "One file with all ${all.size} notes", s.color) { shareFile(s, all) }
+        ))
+    }
+
+    private fun importSheet(s: Subj?) {
+        sheet("Import notes", listOf(
+            SheetItem(R.drawable.ic_download, "From a note file", "Pick a .aamtnote file you received", Color.parseColor("#5B8CFF")) { pickImportFile(s) },
+            SheetItem(R.drawable.ic_copy, "From clipboard", "Paste a note a classmate sent as a message", Color.parseColor("#5B8CFF")) { importClipboard(s) }
+        ))
+    }
+
+    private var importTarget: Subj? = null
+    private fun pickImportFile(s: Subj?) {
+        importTarget = s
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "*/*"
+        startActivityForResult(i, REQ_IMPORT)
+    }
+
+    private fun importClipboard(s: Subj?) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val txt = try { cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: "" } catch (e: Exception) { "" }
+        if (txt.isBlank()) { toast("Copy a shared note first, then try again"); return }
+        importRaw(txt, s)
+    }
+
+    private fun importRaw(raw: String, forced: Subj?) {
+        val b = NoteShare.parseAny(raw)
+        if (b.notes.isEmpty() || b.notes.all { it.body.isBlank() && it.title.isBlank() }) { toast("Nothing to import"); return }
+        val target = forced ?: subjects.firstOrNull { it.id == b.subject }
+        if (target != null) { addShared(target, b.notes); return }
         val names = subjects.map { label(it) }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle("Save shared note to…")
-            .setItems(names) { _, w -> doImport(subjects[w], parsed) }
+            .setTitle("Save shared note to\u2026")
+            .setItems(names) { _, w -> addShared(subjects[w], b.notes) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun doImport(s: Subj, parsed: List<Triple<String, String, String>>) {
-        for (p in parsed.reversed()) prepend(s.id, newNoteObj(p.second, p.third))
+    private fun findByUid(subject: String, uid: String): JSONObject? {
+        if (uid.isEmpty()) return null
+        val a = notesOf(subject)
+        for (i in 0 until a.length()) { val n = a.getJSONObject(i); if (uidOf(n) == uid) return n }
+        return null
+    }
+
+    private fun addShared(s: Subj, notes: List<SharedNote>) {
+        val dup = notes.count { findByUid(s.id, it.uid) != null }
+        if (dup == 0) { doAdd(s, notes, false); return }
+        AlertDialog.Builder(this)
+            .setTitle(if (dup == 1) "You already have this note" else "$dup of ${notes.size} notes are already here")
+            .setMessage("Replace your copy with the shared version, or keep both?")
+            .setPositiveButton("Replace") { _, _ -> doAdd(s, notes, true) }
+            .setNeutralButton("Keep both") { _, _ -> doAdd(s, notes, false) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun doAdd(s: Subj, notes: List<SharedNote>, replace: Boolean) {
+        for (n in notes.reversed()) {
+            val ex = findByUid(s.id, n.uid)
+            if (ex != null && replace) {
+                ex.put("title", n.title).put("body", n.body).put("classDate", n.classDate).put("ts", n.edited)
+            } else {
+                val o = newNoteObj(n.title, n.body, n.classDate)
+                o.put("created", n.created).put("ts", n.edited)
+                if (n.uid.isNotEmpty() && ex == null) o.put("uid", n.uid)
+                prepend(s.id, o)
+            }
+        }
         flush()
-        toast(if (parsed.size == 1) "Note added to ${s.id}" else "${parsed.size} notes added to ${s.id}")
+        toast(if (notes.size == 1) "Note added to ${s.id}" else "${notes.size} notes added to ${s.id}")
+        tab = 0
         openSubject(s)
     }
 
-    private fun pasteFromClipboard(s: Subj) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val txt = try { cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: "" } catch (e: Exception) { "" }
-        if (txt.isBlank()) { toast("Copy a shared note first, then try again"); return }
-        importText(txt, s)
+    // ------------------------------------------------------------------ modules (file upload)
+
+    private fun pickModules(s: Subj) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "*/*"
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        try { startActivityForResult(i, REQ_UPLOAD) } catch (e: ActivityNotFoundException) { toast("No file picker found") }
     }
 
-    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        when (requestCode) {
+            REQ_UPLOAD -> {
+                val s = cur ?: return
+                val uris = ArrayList<Uri>()
+                data.data?.let { uris.add(it) }
+                data.clipData?.let { cd -> for (k in 0 until cd.itemCount) cd.getItemAt(k).uri?.let { u -> if (!uris.contains(u)) uris.add(u) } }
+                if (uris.isEmpty()) return
+                val dlg = AlertDialog.Builder(this).setMessage(if (uris.size == 1) "Adding file\u2026" else "Adding ${uris.size} files\u2026")
+                    .setCancelable(false).show()
+                val app = applicationContext
+                Thread {
+                    var ok = 0
+                    for (u in uris) if (ModulesStore.add(app, s.id, u) != null) ok++
+                    runOnUiThread {
+                        try { dlg.dismiss() } catch (e: Exception) { }
+                        toast(when {
+                            ok == uris.size && ok == 1 -> "Module added to ${s.id}"
+                            ok == uris.size -> "$ok modules added to ${s.id}"
+                            ok == 0 -> "Could not add the file (max ${ModulesStore.MAX_BYTES / 1048576} MB)"
+                            else -> "$ok of ${uris.size} added (others too large or unreadable)"
+                        })
+                        tab = 1
+                        if (screen == 1 && cur?.id == s.id) showSubject()
+                    }
+                }.start()
+            }
+            REQ_IMPORT -> {
+                val u = data.data ?: return
+                val txt = readText(u)
+                if (txt.isNullOrBlank()) { toast("Could not read that file"); return }
+                importRaw(txt, importTarget)
+            }
+        }
+    }
+
+    private class Kind(val icon: Int, val label: String, val tint: Int)
+
+    private fun kindOf(m: ModulesStore.Module): Kind {
+        val ext = m.name.substringAfterLast('.', "").lowercase(Locale.US)
+        return when {
+            ext == "pdf" || m.mime == "application/pdf" -> Kind(R.drawable.ic_pdf, "PDF", Color.parseColor("#FF6B6B"))
+            ext in listOf("doc", "docx", "odt", "rtf", "txt", "md") -> Kind(R.drawable.ic_doc, ext.uppercase(Locale.US), Color.parseColor("#5B8CFF"))
+            ext in listOf("xls", "xlsx", "csv", "ods") -> Kind(R.drawable.ic_sheet, ext.uppercase(Locale.US), Color.parseColor("#3DDC97"))
+            ext in listOf("ppt", "pptx", "odp", "key") -> Kind(R.drawable.ic_slides, ext.uppercase(Locale.US), Color.parseColor("#FF9F43"))
+            m.mime.startsWith("image/") -> Kind(R.drawable.ic_image, ext.uppercase(Locale.US).ifEmpty { "IMG" }, Color.parseColor("#C084FC"))
+            else -> Kind(R.drawable.ic_file, ext.uppercase(Locale.US).ifEmpty { "FILE" }, MUTED)
+        }
+    }
+
+    private fun openModule(m: ModulesStore.Module) {
+        try {
+            val uri = ModulesStore.uriOf(this, m)
+            val i = Intent(Intent.ACTION_VIEW)
+            i.setDataAndType(uri, m.mime.ifEmpty { "*/*" })
+            i.clipData = ClipData.newRawUri(m.name, uri)
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(i, m.name))
+        } catch (e: Exception) { toast("No app can open this file") }
+    }
+
+    private fun shareModule(m: ModulesStore.Module) {
+        try {
+            val uri = ModulesStore.uriOf(this, m)
+            val i = Intent(Intent.ACTION_SEND)
+            i.type = m.mime.ifEmpty { "*/*" }
+            i.putExtra(Intent.EXTRA_STREAM, uri)
+            i.putExtra(Intent.EXTRA_SUBJECT, m.name)
+            i.clipData = ClipData.newRawUri(m.name, uri)
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(i, "Share ${m.name}"))
+        } catch (e: Exception) { toast("Could not share this file") }
+    }
+
+    private fun moduleMenu(s: Subj, m: ModulesStore.Module) {
+        sheet(m.name, listOf(
+            SheetItem(R.drawable.ic_file, "Open", kindOf(m).label + " \u00B7 " + ModulesStore.sizeText(m.size), s.color) { openModule(m) },
+            SheetItem(R.drawable.ic_share, "Share file", "Send it to a classmate", s.color) { shareModule(m) },
+            SheetItem(R.drawable.ic_edit, "Rename", null, MUTED) { renameModule(s, m) },
+            SheetItem(R.drawable.ic_trash, "Delete", "Removes it from this phone", Color.parseColor("#FF6B6B")) {
+                confirm("Delete this module?", m.name, "Delete") { ModulesStore.remove(this, s.id, m.id); showSubject() } }
+        ))
+    }
+
+    private fun renameModule(s: Subj, m: ModulesStore.Module) {
+        val e = EditText(this)
+        e.setText(m.name)
+        e.setSingleLine(true)
+        e.setSelection(0, m.name.length)
+        AlertDialog.Builder(this).setTitle("Rename module").setView(e)
+            .setPositiveButton("Save") { _, _ ->
+                val n = e.text.toString().trim()
+                if (n.isNotEmpty()) { ModulesStore.rename(this, s.id, m.id, n); showSubject() }
+            }.setNegativeButton("Cancel", null).show()
+    }
 
     // ------------------------------------------------------------------ screen 0: subjects
 
@@ -329,31 +614,30 @@ class NotesActivity : Activity() {
         screen = 0
         cur = null
         curNote = null
-        listBox = null; saveStatus = null; counter = null; titleBox = null; bodyBox = null
+        editing = false
+        listBox = null; saveText = null; saveIcon = null; counter = null; titleBox = null; bodyBox = null; readBody = null
         holder.removeAllViews()
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16), dp(18), dp(16), 0)
+        col.setPadding(dp(16), dp(12), dp(16), 0)
 
-        val back = tv("←", 24f, Color.WHITE)
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
-        back.setPadding(0, 0, dp(14), 0)
-        back.setOnClickListener { finish() }
-        head.addView(back)
+        head.addView(icon(R.drawable.ic_back, Color.WHITE, 24, 8, "Back") { finish() })
         val ttl = LinearLayout(this)
         ttl.orientation = LinearLayout.VERTICAL
-        ttl.addView(tv("Notes", 26f, Color.WHITE, true))
-        ttl.addView(tv("Tap a subject to open its notes", 12f, MUTED))
-        head.addView(ttl)
+        ttl.addView(tv("Notes & modules", 24f, Color.WHITE, true))
+        ttl.addView(tv("Pick a subject", 12f, MUTED))
+        head.addView(ttl, lp(0, WRAP, 1f, 4))
+        head.addView(icon(R.drawable.ic_download, Color.WHITE, 22, 9, "Import notes") { importSheet(null) })
         col.addView(head)
 
         val scroll = ScrollView(this)
         scroll.isVerticalScrollBarEnabled = false
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.setPadding(0, dp(14), 0, dp(24))
+        box.setPadding(0, dp(8), 0, dp(24))
         scroll.addView(box)
         col.addView(scroll, lp(MATCH, 0, 1f))
 
@@ -390,6 +674,16 @@ class NotesActivity : Activity() {
         }
     }
 
+    private fun countChip(res: Int, n: Int, tint: Int): View {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        val c = if (n == 0) DIM else tint
+        r.addView(icon(res, c, 13, 0), LinearLayout.LayoutParams(dp(13), dp(13)))
+        r.addView(tv(n.toString(), 12f, if (n == 0) DIM else MUTED, true), lp(WRAP, WRAP, 0f, 4, 0, 12, 0))
+        return r
+    }
+
     private fun subjectCard(s: Subj): View {
         val notes = notesOf(s.id)
         val c = LinearLayout(this)
@@ -410,20 +704,19 @@ class NotesActivity : Activity() {
         d.minLines = 2
         d.ellipsize = TextUtils.TruncateAt.END
         body.addView(d)
-        var last = 0L
-        for (i in 0 until notes.length()) last = maxOf(last, notes.getJSONObject(i).optLong("ts"))
-        val n = notes.length()
-        val meta = if (n == 0) "No notes yet" else (if (n == 1) "1 note" else "$n notes") +
-            " · " + SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(last))
-        val m = tv(meta, 11f, if (n == 0) DIM else MUTED)
-        m.setPadding(0, dp(6), 0, 0)
-        body.addView(m)
+        val meta = LinearLayout(this)
+        meta.orientation = LinearLayout.HORIZONTAL
+        meta.setPadding(0, dp(8), 0, 0)
+        meta.addView(countChip(R.drawable.ic_note, notes.length(), s.color))
+        meta.addView(countChip(R.drawable.ic_folder, ModulesStore.count(this, s.id), s.color))
+        body.addView(meta)
         c.addView(body)
-        c.setOnClickListener { openSubject(s) }
+        ripple(c)
+        c.setOnClickListener { tab = 0; openSubject(s) }
         return c
     }
 
-    // ------------------------------------------------------------------ screen 1: a subject's notes
+    // ------------------------------------------------------------------ screen 1: a subject (notes / modules)
 
     private fun openSubject(s: Subj) {
         cur = s
@@ -434,21 +727,18 @@ class NotesActivity : Activity() {
     private fun showSubject() {
         screen = 1
         curNote = null
-        editMode = false
-        saveStatus = null; counter = null; titleBox = null; bodyBox = null
+        editing = false
+        saveText = null; saveIcon = null; counter = null; titleBox = null; bodyBox = null; readBody = null
         val s = cur ?: return
         holder.removeAllViews()
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16), dp(14), dp(16), 0)
+        col.setPadding(dp(16), dp(10), dp(16), 0)
 
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
-        val back = tv("←", 24f, Color.WHITE)
-        back.setPadding(0, 0, dp(14), dp(2))
-        back.setOnClickListener { showGrid() }
-        head.addView(back)
+        head.addView(icon(R.drawable.ic_back, Color.WHITE, 24, 8, "Back") { showGrid() })
         val ttl = LinearLayout(this)
         ttl.orientation = LinearLayout.VERTICAL
         val code = tv(s.id, 20f, s.color, true)
@@ -460,42 +750,60 @@ class NotesActivity : Activity() {
             d.ellipsize = TextUtils.TruncateAt.END
             ttl.addView(d)
         }
-        head.addView(ttl, lp(0, WRAP, 1f))
-        val more = tv("⋯", 26f, Color.WHITE)
-        more.setPadding(dp(12), 0, dp(4), dp(6))
-        more.setOnClickListener { subjectMenu(s) }
-        head.addView(more)
+        head.addView(ttl, lp(0, WRAP, 1f, 4))
+        head.addView(icon(R.drawable.ic_more, Color.WHITE, 22, 9, "More") { subjectMenu(s) })
         col.addView(head)
 
-        val search = EditText(this)
-        search.hint = "Search ${s.id} notes"
-        search.setHintTextColor(DIM)
-        search.setTextColor(Color.WHITE)
-        search.textSize = 14f
-        search.isSingleLine = true
-        search.background = rounded(CARD, 12, STROKE)
-        search.setPadding(dp(14), dp(10), dp(14), dp(10))
-        search.setText(query)
-        search.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-            override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-            override fun afterTextChanged(e: Editable?) { query = e?.toString() ?: ""; rebuildList() }
-        })
-        col.addView(search, lp(MATCH, WRAP, 0f, 0, 12, 0, 8))
-        val modules = LinearLayout(this)
-        modules.orientation = LinearLayout.HORIZONTAL
-        modules.gravity = Gravity.CENTER_VERTICAL
-        modules.setPadding(dp(4), dp(7), dp(4), dp(7))
-        val fileIcon = ImageView(this).apply {
-            setImageResource(R.drawable.ic_file_module)
-            contentDescription = "Subject files"
-            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+        // segmented tabs
+        val nNotes = notesOf(s.id).length()
+        val nMods = ModulesStore.count(this, s.id)
+        val seg = LinearLayout(this)
+        seg.orientation = LinearLayout.HORIZONTAL
+        seg.background = rounded(CARD, 14, STROKE)
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4))
+        fun segBtn(i: Int, res: Int, text: String) {
+            val on = tab == i
+            val b = LinearLayout(this)
+            b.orientation = LinearLayout.HORIZONTAL
+            b.gravity = Gravity.CENTER
+            b.setPadding(dp(8), dp(9), dp(8), dp(9))
+            if (on) b.background = rounded(s.color, 11)
+            val c = if (on) INK else MUTED
+            b.addView(icon(res, c, 16, 0), LinearLayout.LayoutParams(dp(16), dp(16)))
+            b.addView(tv(text, 13f, c, true), lp(WRAP, WRAP, 0f, 7, 0, 0, 0))
+            b.setOnClickListener { if (tab != i) { tab = i; query = ""; showSubject() } }
+            seg.addView(b, lp(0, WRAP, 1f))
         }
-        modules.addView(fileIcon)
-        val fileLabel = tv("  ${moduleCount(s.id)} uploaded files  ·  Manage files", 11f, MUTED, true)
-        modules.addView(fileLabel)
-        modules.setOnClickListener { showModules(s) }
-        col.addView(modules)
+        segBtn(0, R.drawable.ic_note, "Notes ($nNotes)")
+        segBtn(1, R.drawable.ic_folder, "Modules ($nMods)")
+        col.addView(seg, lp(MATCH, WRAP, 0f, 0, 10, 0, 0))
+
+        if (tab == 0) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.background = rounded(CARD, 12, STROKE)
+            row.setPadding(dp(10), 0, dp(12), 0)
+            row.addView(icon(R.drawable.ic_search, DIM, 18, 0), LinearLayout.LayoutParams(dp(18), dp(18)))
+            val search = EditText(this)
+            search.hint = "Search ${s.id} notes"
+            search.setHintTextColor(DIM)
+            search.setTextColor(Color.WHITE)
+            search.textSize = 14f
+            search.isSingleLine = true
+            search.setBackgroundColor(Color.TRANSPARENT)
+            search.setPadding(dp(10), dp(10), 0, dp(10))
+            search.setText(query)
+            search.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+                override fun afterTextChanged(e: Editable?) { query = e?.toString() ?: ""; rebuildList() }
+            })
+            row.addView(search, lp(0, WRAP, 1f))
+            col.addView(row, lp(MATCH, WRAP, 0f, 0, 10, 0, 6))
+        } else {
+            col.addView(View(this), lp(MATCH, dp(10)))
+        }
 
         val scroll = ScrollView(this)
         scroll.isVerticalScrollBarEnabled = false
@@ -506,12 +814,15 @@ class NotesActivity : Activity() {
         col.addView(scroll, lp(MATCH, 0, 1f))
         holder.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
 
-        val fab = tv("＋  New note", 15f, INK, true)
-        fab.gravity = Gravity.CENTER
+        val fab = LinearLayout(this)
+        fab.orientation = LinearLayout.HORIZONTAL
+        fab.gravity = Gravity.CENTER_VERTICAL
         fab.background = rounded(s.color, 28)
-        fab.setPadding(dp(22), dp(14), dp(22), dp(14))
+        fab.setPadding(dp(18), dp(13), dp(22), dp(13))
         fab.elevation = dp(6).toFloat()
-        fab.setOnClickListener { createAndOpen(s) }
+        fab.addView(icon(if (tab == 0) R.drawable.ic_add else R.drawable.ic_upload, INK, 20, 0), LinearLayout.LayoutParams(dp(20), dp(20)))
+        fab.addView(tv(if (tab == 0) "New note" else "Upload module", 15f, INK, true), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+        fab.setOnClickListener { if (tab == 0) createAndOpen(s) else pickModules(s) }
         val fl = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END)
         fl.setMargins(0, 0, dp(18), dp(20))
         holder.addView(fab, fl)
@@ -519,53 +830,72 @@ class NotesActivity : Activity() {
     }
 
     private fun subjectMenu(s: Subj) {
-        AlertDialog.Builder(this)
-            .setItems(arrayOf("Upload module / file", "Share all notes in ${s.id}", "Paste a shared note from clipboard", "View uploaded modules")) { _, w ->
-                when (w) { 0 -> chooseModule(); 1 -> shareAll(s); 2 -> pasteFromClipboard(s); 3 -> showModules(s) }
-            }.show()
+        sheet(s.id, listOf(
+            SheetItem(R.drawable.ic_share, "Share all notes", "As a message or one note file", s.color) { shareAllSheet(s) },
+            SheetItem(R.drawable.ic_download, "Import notes", "From a note file or the clipboard", s.color) { importSheet(s) },
+            SheetItem(R.drawable.ic_upload, "Upload a module", "PDF, slides, docs, pictures\u2026", s.color) { pickModules(s) }
+        ))
+    }
+
+    private fun emptyState(res: Int, title: String, hint: String): View {
+        val e = LinearLayout(this)
+        e.orientation = LinearLayout.VERTICAL
+        e.gravity = Gravity.CENTER
+        e.setPadding(dp(24), dp(56), dp(24), 0)
+        e.addView(icon(res, DIM, 40, 0), LinearLayout.LayoutParams(dp(40), dp(40)))
+        val t = tv(title, 16f, Color.WHITE, true)
+        t.gravity = Gravity.CENTER
+        t.setPadding(0, dp(12), 0, dp(4))
+        e.addView(t)
+        val h = tv(hint, 13f, MUTED)
+        h.gravity = Gravity.CENTER
+        e.addView(h)
+        return e
     }
 
     private fun rebuildList() {
         val box = listBox ?: return
         val s = cur ?: return
         box.removeAllViews()
+        if (tab == 1) rebuildModules(box, s) else rebuildNotes(box, s)
+        box.addView(View(this), lp(MATCH, dp(96)))
+    }
+
+    private fun rebuildNotes(box: LinearLayout, s: Subj) {
         val all = notesOf(s.id)
         val q = query.trim().lowercase()
-        var shown = 0
+        val list = ArrayList<JSONObject>()
         for (i in 0 until all.length()) {
             val n = all.getJSONObject(i)
             if (q.isNotEmpty() && !(n.optString("title").lowercase().contains(q) || n.optString("body").lowercase().contains(q))) continue
-            shown++
+            list.add(n)
+        }
+        list.sortWith(compareByDescending<JSONObject> { classDateOf(it) }.thenByDescending { it.optLong("ts") })
+        if (list.isEmpty()) {
+            box.addView(if (q.isEmpty()) emptyState(R.drawable.ic_note, "No notes for ${s.id} yet",
+                "Tap \u201CNew note\u201D to start. Notes save automatically and can be shared with the class date.")
+            else emptyState(R.drawable.ic_search, "No matching notes", "Try a different word."), lp(MATCH, WRAP))
+            return
+        }
+        var lastDate = ""
+        for (n in list) {
+            val d = classDateOf(n)
+            if (d != lastDate) {
+                lastDate = d
+                val h = tv(NoteDates.group(d).uppercase(), 11f, DIM, true)
+                h.letterSpacing = 0.08f
+                h.setPadding(dp(2), dp(10), 0, dp(6))
+                box.addView(h)
+            }
             box.addView(noteCard(s, n), lp(MATCH, WRAP, 0f, 0, 0, 0, 8))
         }
-        if (shown == 0) {
-            val e = LinearLayout(this)
-            e.orientation = LinearLayout.VERTICAL
-            e.gravity = Gravity.CENTER
-            e.setPadding(dp(20), dp(60), dp(20), 0)
-            val mark = ImageView(this).apply {
-                setImageResource(if (q.isEmpty()) R.drawable.ic_tool_notes else android.R.drawable.ic_menu_search)
-                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
-                scaleType = ImageView.ScaleType.CENTER_INSIDE
-            }
-            e.addView(mark)
-            val t = tv(if (q.isEmpty()) "No notes for ${s.id} yet" else "No matching notes", 16f, Color.WHITE, true)
-            t.gravity = Gravity.CENTER
-            t.setPadding(0, dp(10), 0, dp(4))
-            e.addView(t)
-            val h = tv(if (q.isEmpty()) "Tap “New note” to start. Notes save automatically and you can share them with classmates." else "Try a different word.", 13f, MUTED)
-            h.gravity = Gravity.CENTER
-            e.addView(h)
-            box.addView(e, lp(MATCH, WRAP))
-        }
-        box.addView(View(this), lp(MATCH, dp(90)))
     }
 
     private fun noteCard(s: Subj, n: JSONObject): View {
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
         card.background = rounded(CARD, 14, STROKE)
-        card.setPadding(dp(14), dp(12), dp(8), dp(12))
+        card.setPadding(dp(14), dp(12), dp(4), dp(12))
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
@@ -573,117 +903,94 @@ class NotesActivity : Activity() {
         t.maxLines = 1
         t.ellipsize = TextUtils.TruncateAt.END
         head.addView(t, lp(0, WRAP, 1f))
-        val share = ImageView(this).apply {
-            setImageResource(R.drawable.ic_share); contentDescription = "Share note"
-            setPadding(dp(12), dp(8), dp(8), dp(8)); setColorFilter(s.color)
-            setOnClickListener { shareNote(s, n) }
-        }
-        head.addView(share, LinearLayout.LayoutParams(dp(42), dp(42)))
+        head.addView(icon(R.drawable.ic_share, s.color, 18, 9, "Share note") { shareNoteSheet(s, n) })
         card.addView(head)
-        val prev = n.optString("body").replace(Regex("\\s+"), " ").trim()
+        val prev = NoteFormat.plain(n.optString("body"))
         if (prev.isNotEmpty() && prev != titleOf(n)) {
             val p = tv(prev, 13f, MUTED)
             p.maxLines = 2
             p.ellipsize = TextUtils.TruncateAt.END
-            p.setPadding(0, dp(4), dp(8), 0)
+            p.setPadding(0, dp(2), dp(10), 0)
             card.addView(p)
         }
-        val f = tv(stamp(n.optLong("ts")), 11f, DIM)
-        f.setPadding(0, dp(8), 0, 0)
-        card.addView(f)
-        card.setOnClickListener { curNote = n; showEditor() }
-        card.setOnLongClickListener {
-            AlertDialog.Builder(this).setTitle(titleOf(n))
-                .setItems(arrayOf("Share", "Delete")) { _, w -> if (w == 0) shareNote(s, n) else confirmDelete(s, n) }
-                .show()
-            true
+        val foot = LinearLayout(this)
+        foot.orientation = LinearLayout.HORIZONTAL
+        foot.gravity = Gravity.CENTER_VERTICAL
+        foot.setPadding(0, dp(8), 0, 0)
+        foot.addView(icon(R.drawable.ic_clock, DIM, 12, 0), LinearLayout.LayoutParams(dp(12), dp(12)))
+        foot.addView(tv(TimeFmt.stamp(n.optLong("ts")), 11f, DIM), lp(WRAP, WRAP, 0f, 5, 0, 0, 0))
+        val pr = NoteFormat.progress(n.optString("body"))
+        if (pr.second > 0) {
+            foot.addView(icon(R.drawable.ic_check, if (pr.first == pr.second) s.color else DIM, 12, 0), lp(dp(12), dp(12), 0f, 12, 0, 0, 0))
+            foot.addView(tv("${pr.first}/${pr.second}", 11f, if (pr.first == pr.second) s.color else DIM, true), lp(WRAP, WRAP, 0f, 4, 0, 0, 0))
         }
+        card.addView(foot)
+        ripple(card)
+        card.setOnClickListener { curNote = n; editing = false; showNote() }
+        card.setOnLongClickListener { noteMenu(s, n); true }
         return card
     }
 
+    private fun noteMenu(s: Subj, n: JSONObject) {
+        sheet(titleOf(n), listOf(
+            SheetItem(R.drawable.ic_share, "Share", "With the class date", s.color) { shareNoteSheet(s, n) },
+            SheetItem(R.drawable.ic_edit, "Edit", null, s.color) { curNote = n; editing = true; showNote() },
+            SheetItem(R.drawable.ic_trash, "Delete", null, Color.parseColor("#FF6B6B")) { confirmDelete(s, n) }
+        ))
+    }
+
     private fun confirmDelete(s: Subj, n: JSONObject) {
-        AlertDialog.Builder(this)
-            .setTitle("Delete this note?")
-            .setMessage(titleOf(n))
-            .setPositiveButton("Delete") { _, _ ->
-                removeNote(s.id, n.optString("id"))
-                flush()
-                if (screen == 2) { curNote = null; showSubject() } else rebuildList()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun moduleKey(subjectId: String) = "modules:$subjectId"
-
-    private fun modulesOf(subjectId: String): JSONArray = NotesStore.load(this).optJSONArray(moduleKey(subjectId)) ?: JSONArray()
-    private fun moduleCount(subjectId: String) = modulesOf(subjectId).length()
-
-    private fun chooseModule() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        confirm("Delete this note?", titleOf(n), "Delete") {
+            removeNote(s.id, n.optString("id"))
+            flush()
+            if (screen == 2) { curNote = null; showSubject() } else rebuildList()
         }
-        startActivityForResult(i, REQUEST_MODULE)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_MODULE || resultCode != Activity.RESULT_OK || data == null) return
-        val s = cur ?: return
-        val uris = ArrayList<Uri>()
-        data.data?.let { uris.add(it) }
-        data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
-        val arr = modulesOf(s.id)
-        for (uri in uris.distinct()) {
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) { }
-            var name = uri.lastPathSegment ?: "Module"
-            try { contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (ix >= 0 && c.moveToFirst()) name = c.getString(ix) ?: name
-            } } catch (_: Exception) { }
-            arr.put(JSONObject().put("uri", uri.toString()).put("name", name).put("added", System.currentTimeMillis()))
-        }
-        NotesStore.load(this).put(moduleKey(s.id), arr)
-        flush()
-        showModules(s)
-    }
-
-    private fun showModules(s: Subj) {
-        val arr = modulesOf(s.id)
-        if (arr.length() == 0) {
-            AlertDialog.Builder(this).setTitle("${s.id} files").setMessage("No modules uploaded yet.")
-                .setPositiveButton("Upload") { _, _ -> chooseModule() }
-                .setNegativeButton("Close", null).show()
+    private fun rebuildModules(box: LinearLayout, s: Subj) {
+        val mods = ModulesStore.list(this, s.id)
+        if (mods.isEmpty()) {
+            box.addView(emptyState(R.drawable.ic_folder, "No modules for ${s.id} yet",
+                "Upload the PDFs, slides or documents for this subject. They stay on your phone and can be opened or shared any time."), lp(MATCH, WRAP))
             return
         }
-        val names = Array(arr.length()) { i -> arr.optJSONObject(i)?.optString("name", "File") ?: "File" }
-        AlertDialog.Builder(this).setTitle("${s.id} · uploaded files")
-            .setItems(names) { _, which ->
-                val item = arr.optJSONObject(which) ?: return@setItems
-                val uri = Uri.parse(item.optString("uri"))
-                AlertDialog.Builder(this).setTitle(item.optString("name"))
-                    .setItems(arrayOf("Open", "Share", "Remove")) { _, action ->
-                        when (action) {
-                            0 -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, contentResolver.getType(uri) ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { toast("No app can open this file") }
-                            1 -> { val send = Intent(Intent.ACTION_SEND).setType(contentResolver.getType(uri) ?: "*/*").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(Intent.createChooser(send, "Share module")) }
-                            2 -> { arr.remove(which); NotesStore.load(this).put(moduleKey(s.id), arr); flush(); showModules(s) }
-                        }
-                    }.show()
-            }.setPositiveButton("Upload more") { _, _ -> chooseModule() }
-            .setNegativeButton("Close", null).show()
+        for (m in mods) {
+            val k = kindOf(m)
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.background = rounded(CARD, 14, STROKE)
+            row.setPadding(dp(12), dp(10), dp(2), dp(10))
+            val box2 = FrameLayout(this)
+            box2.background = rounded((k.tint and 0x00FFFFFF) or (0x26 shl 24), 12)
+            val ic = ImageView(this)
+            ic.setImageResource(k.icon)
+            ic.setColorFilter(k.tint)
+            box2.addView(ic, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+            row.addView(box2, LinearLayout.LayoutParams(dp(44), dp(44)))
+            val txt = LinearLayout(this)
+            txt.orientation = LinearLayout.VERTICAL
+            val nm = tv(m.name, 14f, Color.WHITE, true)
+            nm.maxLines = 2
+            nm.ellipsize = TextUtils.TruncateAt.MIDDLE
+            txt.addView(nm)
+            txt.addView(tv(k.label + " \u00B7 " + ModulesStore.sizeText(m.size), 12f, MUTED))
+            txt.addView(tv("Added " + TimeFmt.stamp(m.ts), 11f, DIM))
+            row.addView(txt, lp(0, WRAP, 1f, 12))
+            row.addView(icon(R.drawable.ic_more, MUTED, 20, 10, "Module options") { moduleMenu(s, m) })
+            ripple(row)
+            row.setOnClickListener { openModule(m) }
+            row.setOnLongClickListener { moduleMenu(s, m); true }
+            box.addView(row, lp(MATCH, WRAP, 0f, 0, 0, 0, 8))
+        }
     }
 
     private fun createAndOpen(s: Subj) {
         val n = newNoteObj("", "")
         prepend(s.id, n)
         curNote = n
-        editMode = true
-        showEditor()
+        editing = true
+        showNote()
         titleBox?.requestFocus()
         titleBox?.postDelayed({
             (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
@@ -691,51 +998,221 @@ class NotesActivity : Activity() {
         }, 150)
     }
 
-    // ------------------------------------------------------------------ screen 2: editor
+    // ------------------------------------------------------------------ screen 2: a note (read-only / edit)
 
-    private fun showEditor() {
+    private fun metaChip(res: Int, text: String, tint: Int, onClick: (() -> Unit)? = null): View {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.background = rounded(CARD, 10, STROKE)
+        r.setPadding(dp(9), dp(5), dp(10), dp(5))
+        r.addView(icon(res, tint, 14, 0), LinearLayout.LayoutParams(dp(14), dp(14)))
+        r.addView(tv(text, 12f, MUTED), lp(WRAP, WRAP, 0f, 6, 0, 0, 0))
+        if (onClick != null) { ripple(r); r.setOnClickListener { onClick() } }
+        return r
+    }
+
+    private fun showNote() {
         screen = 2
         val s = cur ?: return
         val n = curNote ?: return
+        n.put("body", NoteFormat.normalize(n.optString("body")))
+        if (!n.has("classDate")) n.put("classDate", classDateOf(n))
+        if (!n.has("uid")) n.put("uid", uidOf(n))
         holder.removeAllViews()
+        titleBox = null; bodyBox = null; readBody = null; counter = null; saveText = null; saveIcon = null
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
 
+        // ---- top bar
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
-        bar.setPadding(dp(16), dp(14), dp(12), dp(8))
-        val back = tv("←", 24f, Color.WHITE)
-        back.setPadding(0, 0, dp(14), dp(2))
-        back.setOnClickListener { leaveEditor() }
-        bar.addView(back)
+        bar.setPadding(dp(10), dp(10), dp(6), dp(4))
+        bar.addView(icon(R.drawable.ic_back, Color.WHITE, 24, 8, "Back") { if (editing) leaveEditor() else { flush(); showSubject() } })
         val code = tv(s.id, 16f, s.color, true)
         code.typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        bar.addView(code, lp(0, WRAP, 1f))
-        val st = tv("Saved ✓", 11f, DIM)
-        saveStatus = st
-        bar.addView(st)
-        val edit = tv(if (editMode) "Done" else "Edit", 13f, s.color, true)
-        edit.setPadding(dp(10), dp(8), dp(10), dp(8))
-        edit.setOnClickListener {
-            if (editMode) { flush(); editMode = false; showEditor() }
-            else { editMode = true; showEditor(); titleBox?.requestFocus() }
+        bar.addView(code, lp(0, WRAP, 1f, 2))
+        if (editing) {
+            val st = LinearLayout(this)
+            st.orientation = LinearLayout.HORIZONTAL
+            st.gravity = Gravity.CENTER_VERTICAL
+            val si = icon(R.drawable.ic_check, DIM, 12, 0)
+            saveIcon = si
+            st.addView(si, LinearLayout.LayoutParams(dp(12), dp(12)))
+            val stt = tv("Saved", 11f, DIM)
+            saveText = stt
+            st.addView(stt, lp(WRAP, WRAP, 0f, 4, 0, 8, 0))
+            bar.addView(st)
+            val done = LinearLayout(this)
+            done.orientation = LinearLayout.HORIZONTAL
+            done.gravity = Gravity.CENTER_VERTICAL
+            done.background = rounded(s.color, 18)
+            done.setPadding(dp(12), dp(7), dp(14), dp(7))
+            done.addView(icon(R.drawable.ic_check, INK, 16, 0), LinearLayout.LayoutParams(dp(16), dp(16)))
+            done.addView(tv("Done", 13f, INK, true), lp(WRAP, WRAP, 0f, 6, 0, 0, 0))
+            done.setOnClickListener { leaveEditor() }
+            bar.addView(done, lp(WRAP, WRAP, 0f, 0, 0, 6, 0))
+        } else {
+            bar.addView(icon(R.drawable.ic_share, Color.WHITE, 20, 9, "Share note") { shareNoteSheet(s, n) })
+            bar.addView(icon(R.drawable.ic_more, Color.WHITE, 20, 9, "More") { noteMore(s, n) })
         }
-        bar.addView(edit)
-        val sh = ImageView(this).apply {
-            setImageResource(R.drawable.ic_share); contentDescription = "Share note"
-            setPadding(dp(10), dp(8), dp(10), dp(8)); setColorFilter(s.color)
-            setOnClickListener { flush(); shareNote(s, n) }
-        }
-        bar.addView(sh, LinearLayout.LayoutParams(dp(42), dp(42)))
-        val del = ImageView(this).apply {
-            setImageResource(R.drawable.ic_delete); contentDescription = "Delete note"
-            setPadding(dp(10), dp(8), dp(10), dp(8)); setColorFilter(MUTED)
-            setOnClickListener { confirmDelete(s, n) }
-        }
-        bar.addView(del, LinearLayout.LayoutParams(dp(42), dp(42)))
         col.addView(bar)
+        if (editing) buildEditor(col, s, n) else buildReader(col, s, n)
+        holder.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
 
+        if (!editing) {
+            val fab = LinearLayout(this)
+            fab.orientation = LinearLayout.HORIZONTAL
+            fab.gravity = Gravity.CENTER_VERTICAL
+            fab.background = rounded(s.color, 28)
+            fab.setPadding(dp(18), dp(13), dp(22), dp(13))
+            fab.elevation = dp(6).toFloat()
+            fab.addView(icon(R.drawable.ic_edit, INK, 20, 0), LinearLayout.LayoutParams(dp(20), dp(20)))
+            fab.addView(tv("Edit", 15f, INK, true), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+            fab.setOnClickListener { editing = true; showNote() }
+            val fl = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END)
+            fl.setMargins(0, 0, dp(18), dp(20))
+            holder.addView(fab, fl)
+        }
+    }
+
+    private fun noteMore(s: Subj, n: JSONObject) {
+        sheet(titleOf(n), listOf(
+            SheetItem(R.drawable.ic_copy, "Copy text", null, MUTED) { copyText(noteText(s, n)) },
+            SheetItem(R.drawable.ic_trash, "Delete note", null, Color.parseColor("#FF6B6B")) { confirmDelete(s, n) }
+        ))
+    }
+
+    // ---------------- read-only view ----------------
+
+    private fun buildReader(col: LinearLayout, s: Subj, n: JSONObject) {
+        val scroll = ScrollView(this)
+        scroll.isVerticalScrollBarEnabled = false
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(6), dp(20), dp(110))
+
+        val title = tv(titleOf(n), 25f, if (n.optString("title").isBlank() && n.optString("body").isBlank()) DIM else Color.WHITE, true)
+        box.addView(title)
+
+        val chips = LinearLayout(this)
+        chips.orientation = LinearLayout.HORIZONTAL
+        chips.setPadding(0, dp(10), 0, 0)
+        chips.addView(metaChip(R.drawable.ic_calendar, NoteDates.group(classDateOf(n)).let { g ->
+            if (g == "Today" || g == "Yesterday") g + " \u00B7 " + NoteDates.pretty(classDateOf(n)).substringAfter(", ") else NoteDates.pretty(classDateOf(n)) }, s.color))
+        val pr = NoteFormat.progress(n.optString("body"))
+        if (pr.second > 0) chips.addView(metaChip(R.drawable.ic_check, "${pr.first}/${pr.second} done", if (pr.first == pr.second) s.color else DIM), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+        val sc = android.widget.HorizontalScrollView(this)
+        sc.isHorizontalScrollBarEnabled = false
+        sc.addView(chips)
+        box.addView(sc)
+        box.addView(tv("Edited " + TimeFmt.stamp(n.optLong("ts")), 11f, DIM), lp(WRAP, WRAP, 0f, 2, 8, 0, 0))
+
+        val line = View(this)
+        line.setBackgroundColor(STROKE)
+        box.addView(line, lp(MATCH, 1, 0f, 0, 14, 0, 14))
+
+        val body = TextView(this)
+        body.textSize = 16f
+        body.setTextColor(BODY)
+        body.setLineSpacing(dp(4).toFloat(), 1f)
+        body.setLinkTextColor(s.color)
+        readBody = body
+        if (n.optString("body").isBlank()) {
+            body.text = "This note is empty. Tap Edit to start writing."
+            body.setTextColor(DIM)
+        } else {
+            body.text = renderBody(n.optString("body"), s.color)
+            Linkify.addLinks(body, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
+            body.movementMethod = LinkMovementMethod.getInstance()
+            body.setOnTouchListener { view, ev ->
+                if (ev.action == MotionEvent.ACTION_UP) toggleAt(view as TextView, ev, n)
+                else false
+            }
+        }
+        box.addView(body)
+        scroll.addView(box)
+        col.addView(scroll, lp(MATCH, 0, 1f))
+    }
+
+    private fun checkDrawable(on: Boolean, color: Int, sizePx: Int): android.graphics.drawable.Drawable {
+        val d = resources.getDrawable(if (on) R.drawable.ic_check_on else R.drawable.ic_check_off, theme).mutate()
+        d.setTint(if (on) color else MUTED)
+        d.setBounds(0, 0, sizePx, sizePx)
+        return d
+    }
+
+    /** Display text keeps one display line per stored line, so a tap can be mapped back to the stored line. */
+    private fun renderBody(raw: String, accent: Int): SpannableStringBuilder {
+        val sb = SpannableStringBuilder()
+        val lines = raw.split("\n")
+        val size = (16f * resources.displayMetrics.scaledDensity * 1.2f).toInt()
+        for ((idx, l) in lines.withIndex()) {
+            val start = sb.length
+            when {
+                l.startsWith(NoteFormat.OFF) || l.startsWith(NoteFormat.ON) -> {
+                    val on = l.startsWith(NoteFormat.ON)
+                    sb.append("\uFFFC")
+                    sb.setSpan(IconSpan(checkDrawable(on, accent, size), dp(8)), start, start + 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    val textStart = sb.length
+                    sb.append(l.substring(4))
+                    if (on) {
+                        sb.setSpan(StrikethroughSpan(), textStart, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        sb.setSpan(ForegroundColorSpan(DIM), textStart, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
+                l.startsWith("## ") -> {
+                    sb.append(l.substring(3))
+                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(RelativeSizeSpan(1.15f), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(ForegroundColorSpan(Color.WHITE), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                l.startsWith("# ") -> {
+                    sb.append(l.substring(2))
+                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(RelativeSizeSpan(1.35f), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(ForegroundColorSpan(accent), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                else -> sb.append(l)
+            }
+            if (idx < lines.size - 1) sb.append("\n")
+        }
+        return sb
+    }
+
+    /** Read mode is read-only, but ticking a checklist box stays possible. */
+    private fun toggleAt(view: TextView, ev: MotionEvent, n: JSONObject): Boolean {
+        val layout = view.layout ?: return false
+        val x = ev.x - view.totalPaddingLeft + view.scrollX
+        val y = (ev.y - view.totalPaddingTop + view.scrollY).toInt()
+        if (x < 0 || x > dp(44)) return false
+        val vline = layout.getLineForVertical(y)
+        val offset = layout.getLineStart(vline)
+        val shown = view.text.toString()
+        if (offset > 0 && shown[offset - 1] != '\n') return false      // wrapped continuation line
+        var logical = 0
+        for (i in 0 until offset.coerceAtMost(shown.length)) if (shown[i] == '\n') logical++
+        val lines = n.optString("body").split("\n").toMutableList()
+        if (logical !in lines.indices) return false
+        val l = lines[logical]
+        val swapped = when {
+            l.startsWith(NoteFormat.OFF) -> NoteFormat.ON + l.substring(4)
+            l.startsWith(NoteFormat.ON) -> NoteFormat.OFF + l.substring(4)
+            else -> return false
+        }
+        lines[logical] = swapped
+        n.put("body", lines.joinToString("\n"))
+        n.put("ts", System.currentTimeMillis())
+        NotesStore.save(this)
+        view.text = renderBody(n.optString("body"), cur?.color ?: MUTED)
+        Linkify.addLinks(view, Linkify.WEB_URLS or Linkify.EMAIL_ADDRESSES)
+        return true
+    }
+
+    // ---------------- editor ----------------
+
+    private fun buildEditor(col: LinearLayout, s: Subj, n: JSONObject) {
         val title = EditText(this)
         title.hint = "Title"
         title.setHintTextColor(DIM)
@@ -747,23 +1224,25 @@ class NotesActivity : Activity() {
         title.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         title.maxLines = 3
         title.setText(n.optString("title"))
-        title.isEnabled = editMode
-        title.isFocusable = editMode
-        title.isFocusableInTouchMode = editMode
         titleBox = title
         col.addView(title, lp(MATCH, WRAP))
 
-        val meta = tv("Edited " + stamp(n.optLong("ts")), 11f, DIM)
-        meta.setPadding(dp(18), 0, dp(18), dp(8))
-        col.addView(meta)
+        val metaRow = LinearLayout(this)
+        metaRow.orientation = LinearLayout.HORIZONTAL
+        metaRow.gravity = Gravity.CENTER_VERTICAL
+        metaRow.setPadding(dp(18), dp(4), dp(18), dp(8))
+        val dateChip = metaChip(R.drawable.ic_calendar, NoteDates.pretty(classDateOf(n)), s.color) { pickClassDate(s, n) }
+        metaRow.addView(dateChip)
+        metaRow.addView(tv("Tap the date to change it", 11f, DIM), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+        col.addView(metaRow)
         val line = View(this)
         line.setBackgroundColor(STROKE)
         col.addView(line, lp(MATCH, 1, 0f, 18, 0, 18, 0))
 
         val body = EditText(this)
-        body.hint = "Write your notes here…"
+        body.hint = "Write your notes here\u2026"
         body.setHintTextColor(DIM)
-        body.setTextColor(Color.parseColor("#E6EEFF"))
+        body.setTextColor(BODY)
         body.textSize = 16f
         body.setLineSpacing(dp(3).toFloat(), 1f)
         body.gravity = Gravity.TOP or Gravity.START
@@ -771,36 +1250,21 @@ class NotesActivity : Activity() {
         body.setPadding(dp(18), dp(12), dp(18), dp(12))
         body.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         body.setText(n.optString("body"))
-        body.isEnabled = editMode
-        body.isFocusable = editMode
-        body.isFocusableInTouchMode = editMode
         bodyBox = body
+        applyMarkers(body, s.color)
         body.setOnTouchListener { view, event ->
-            if (!editMode) return@setOnTouchListener false
-            if (event.action == android.view.MotionEvent.ACTION_UP) {
+            if (event.action == MotionEvent.ACTION_UP) {
                 val edit = view as EditText
                 val y = (event.y + edit.scrollY - edit.totalPaddingTop).toInt().coerceAtLeast(0)
-                val line = edit.layout?.getLineForVertical(y) ?: -1
-                if (line >= 0) {
-                    val start = edit.layout.getLineStart(line)
-                    val end = edit.layout.getLineEnd(line).coerceAtMost(edit.text.length)
-                    val current = edit.text.substring(start, end)
-                    val marker = when {
-                        current.startsWith("☐ ") -> "☐ "
-                        current.startsWith("☑ ") -> "☑ "
-                        current.startsWith("[ ] ") -> "[ ] "
-                        current.startsWith("[x] ", ignoreCase = true) -> "[x] "
-                        else -> ""
-                    }
-                    if (marker.isNotEmpty() && event.x <= dp(52)) {
-                        val replacement = when (marker) {
-                            "☐ " -> "☑ "
-                            "☑ " -> "☐ "
-                            "[ ] " -> "[x] "
-                            else -> "[ ] "
-                        }
-                        edit.text.replace(start, start + marker.length, replacement)
-                        edit.setSelection((start + replacement.length).coerceAtMost(edit.text.length))
+                val ln = edit.layout?.getLineForVertical(y) ?: -1
+                if (ln >= 0) {
+                    val st = edit.layout.getLineStart(ln)
+                    val en = edit.layout.getLineEnd(ln).coerceAtMost(edit.text.length)
+                    val current = edit.text.substring(st, en)
+                    if (NoteFormat.isCheck(current) && event.x <= dp(52)) {
+                        val repl = if (current.startsWith(NoteFormat.ON)) NoteFormat.OFF else NoteFormat.ON
+                        edit.text.replace(st, st + 4, repl)
+                        edit.setSelection((st + 4).coerceAtMost(edit.text.length))
                         return@setOnTouchListener true
                     }
                 }
@@ -811,24 +1275,28 @@ class NotesActivity : Activity() {
 
         val tools = LinearLayout(this)
         tools.orientation = LinearLayout.HORIZONTAL
-        tools.visibility = if (editMode) View.VISIBLE else View.GONE
         tools.gravity = Gravity.CENTER_VERTICAL
         tools.setBackgroundColor(CARD)
-        tools.setPadding(dp(10), dp(6), dp(14), dp(6))
-        tools.addView(toolBtn("Checklist") { prefixLine("☐ ") })
-        tools.addView(toolBtn("• Bullet") { prefixLine("• ") })
+        tools.setPadding(dp(6), dp(2), dp(14), dp(2))
+        tools.addView(icon(R.drawable.ic_checklist, MUTED, 22, 10, "Checklist") { togglePrefix(NoteFormat.OFF) })
+        tools.addView(icon(R.drawable.ic_bullet, MUTED, 22, 10, "Bullet list") { togglePrefix("\u2022 ") })
+        tools.addView(icon(R.drawable.ic_heading, MUTED, 22, 10, "Heading") { cycleHeading() })
         val cnt = tv("", 11f, DIM)
         cnt.gravity = Gravity.END
         counter = cnt
         tools.addView(cnt, lp(0, WRAP, 1f))
         col.addView(tools, lp(MATCH, WRAP))
-        holder.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
 
         updateCounter()
         val w = object : TextWatcher {
             override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
-            override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+            override fun onTextChanged(a: CharSequence?, st: Int, before: Int, count: Int) {
+                newlineAt = if (!busyEdit && before == 0 && count == 1 && a != null && a[st] == '\n') st else -1
+            }
             override fun afterTextChanged(e: Editable?) {
+                if (busyEdit) return
+                if (newlineAt >= 0 && e != null) continueList(e, newlineAt)
+                applyMarkers(body, s.color)
                 n.put("title", title.text.toString())
                 n.put("body", body.text.toString())
                 n.put("ts", System.currentTimeMillis())
@@ -836,26 +1304,87 @@ class NotesActivity : Activity() {
                 markDirty()
             }
         }
-        if (editMode) {
-            title.addTextChangedListener(w)
-            body.addTextChangedListener(w)
+        title.addTextChangedListener(w)
+        body.addTextChangedListener(w)
+    }
+
+    /** Shows the "[ ]" / "[x]" at the start of a line as a drawn checkbox. */
+    private fun applyMarkers(body: EditText, accent: Int) {
+        val e = body.text
+        for (sp in e.getSpans(0, e.length, IconSpan::class.java)) e.removeSpan(sp)
+        val size = (body.textSize * 1.2f).toInt()
+        var pos = 0
+        for (l in e.toString().split("\n")) {
+            if (NoteFormat.isCheck(l)) {
+                e.setSpan(IconSpan(checkDrawable(l.startsWith(NoteFormat.ON), accent, size), dp(4)),
+                    pos, pos + 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            pos += l.length + 1
         }
     }
 
-    private fun toolBtn(t: String, onClick: () -> Unit): TextView {
-        val b = tv(t, 13f, MUTED, true)
-        b.setPadding(dp(10), dp(8), dp(12), dp(8))
-        b.setOnClickListener { onClick() }
-        return b
+    /** Pressing Enter on a list line starts the next item; Enter on an empty item ends the list. */
+    private fun continueList(e: Editable, nlPos: Int) {
+        if (nlPos < 0 || nlPos >= e.length) return
+        val ls = if (nlPos == 0) 0 else e.toString().lastIndexOf('\n', nlPos - 1) + 1
+        val prev = e.substring(ls, nlPos)
+        val prefix = when {
+            prev.startsWith(NoteFormat.OFF) || prev.startsWith(NoteFormat.ON) -> NoteFormat.OFF
+            prev.startsWith("\u2022 ") -> "\u2022 "
+            else -> return
+        }
+        busyEdit = true
+        try {
+            if (prev.length <= prefix.length) {                                // empty item: stop the list
+                e.delete(ls, nlPos + 1)
+                android.text.Selection.setSelection(e, ls)
+            } else {
+                e.insert(nlPos + 1, prefix)
+                android.text.Selection.setSelection(e, nlPos + 1 + prefix.length)
+            }
+        } finally { busyEdit = false }
     }
 
-    private fun prefixLine(prefix: String) {
+    private fun togglePrefix(prefix: String) {
         val body = bodyBox ?: return
         val txt = body.text.toString()
         val pos = body.selectionStart.coerceAtLeast(0)
         val ls = if (pos == 0) 0 else txt.lastIndexOf('\n', pos - 1) + 1
-        body.text.insert(ls, prefix)
+        val le = txt.indexOf('\n', ls).let { if (it < 0) txt.length else it }
+        val line = txt.substring(ls, le)
+        val known = listOf(NoteFormat.OFF, NoteFormat.ON, "\u2022 ", "## ", "# ")
+        val have = known.firstOrNull { line.startsWith(it) }
+        val same = have != null && (have == prefix || (NoteFormat.isCheck(have) && NoteFormat.isCheck(prefix)))
+        if (have != null) body.text.delete(ls, ls + have.length)
+        if (!same) body.text.insert(ls, prefix)
         body.requestFocus()
+    }
+
+    private fun cycleHeading() {
+        val body = bodyBox ?: return
+        val txt = body.text.toString()
+        val pos = body.selectionStart.coerceAtLeast(0)
+        val ls = if (pos == 0) 0 else txt.lastIndexOf('\n', pos - 1) + 1
+        val line = txt.substring(ls, txt.indexOf('\n', ls).let { if (it < 0) txt.length else it })
+        when {
+            line.startsWith("## ") -> body.text.delete(ls, ls + 3)
+            line.startsWith("# ") -> body.text.insert(ls + 1, "#")
+            else -> togglePrefix("# ")
+        }
+        body.requestFocus()
+    }
+
+    private fun pickClassDate(s: Subj, n: JSONObject) {
+        val c = Calendar.getInstance()
+        NoteDates.parse(classDateOf(n))?.let { c.time = it }
+        DatePickerDialog(this, { _, y, m, d ->
+            val dk = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d)
+            n.put("classDate", dk)
+            n.put("ts", System.currentTimeMillis())
+            markDirty()
+            flush()
+            showNote()
+        }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH)).show()
     }
 
     private fun updateCounter() {
@@ -866,10 +1395,22 @@ class NotesActivity : Activity() {
     private fun leaveEditor() {
         val s = cur
         val n = curNote
+        hideKeyboard()
         if (s != null && n != null && n.optString("title").isBlank() && n.optString("body").isBlank()) {
             removeNote(s.id, n.optString("id"))   // never keep an empty note
+            flush()
+            showSubject()
+            return
         }
         flush()
-        showSubject()
+        editing = false
+        showNote()
+    }
+
+    private fun hideKeyboard() {
+        try {
+            val v = currentFocus ?: return
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+        } catch (e: Exception) { }
     }
 }

@@ -49,9 +49,9 @@ class LiveSyncService : Service() {
         val nxt = t.classes.firstOrNull { it.start > nowMin }
         when {
             t.closure != null -> "No classes · " + t.closure
-            cur != null -> "${cur.id} ends in ${ScheduleSmallWidget.words(cur.end - nowMin)}" +
+            cur != null -> "${cur.id} ends at ${TimeFmt.clock(cur.end)}" +
                 (if (nxt != null) " · next ${nxt.id}" else "")
-            nxt != null -> "Next ${nxt.id} in ${ScheduleSmallWidget.words(nxt.start - nowMin)}" +
+            nxt != null -> "Next ${nxt.id} at ${TimeFmt.clock(nxt.start)}" +
                 (if (nxt.room.isNotEmpty()) " · ${nxt.room}" else "")
             t.classes.isEmpty() -> "No classes today"
             else -> "All classes done for today"

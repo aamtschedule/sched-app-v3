@@ -16,13 +16,15 @@
         android:textSize="10sp"
         android:textStyle="bold" />
     <Chronometer
-        android:id="@+id/sCountdown"
+        android:id="@+id/sTimer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#FFFFFF"
-        android:textSize="21sp"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:fontFamily="monospace"
+        android:textSize="11sp"
         android:textStyle="bold"
-        android:format="%s" />
+        android:visibility="gone" />
     <TextView
         android:id="@+id/sCode"
         android:layout_width="match_parent"

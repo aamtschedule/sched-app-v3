@@ -41,12 +41,11 @@ Alarms now default to vibration only. The alarm settings screen also offers a Vi
 ## Notes checklists and sharing
 Tap the checkbox marker at the start of a checklist line to toggle it. Notes can be shared through Android's share sheet; classmates with AAMT Schedule installed can choose the app to import the note into the matching subject.
 
-
-## Widget and notes improvements (v4.6)
-- Added a wide two-column home-screen widget with the current month calendar on the left and a live current/upcoming class countdown on the right.
-- Current-class and upcoming-class countdowns use Android's live Chronometer, so seconds tick without repeatedly refreshing the widget. The large widget's clock also displays seconds.
-- Schedule time labels now include seconds (the timetable itself is minute-precision, so scheduled start/end values show `:00`).
-- Existing subject notes open in read-only mode. Tap **Edit** to make changes and **Done** to save and return to reading mode. New notes open directly in edit mode.
-- Each subject has a Files area. Upload one or more modules using Android's document picker; files remain linked to that subject and can be opened, shared, or removed.
-- Shared notes include subject, created date, and updated date, making notes easier to identify when classmates exchange them.
-- App controls use vector drawable artwork instead of emoji icons.
+## v4.6
+- **Live widget timers**: "time left" (current class) and "starts in" (next class) tick every second on all widgets; exams under 48 h tick too.
+- **Seconds everywhere**: every clock time in widgets, notes, alarms and sync status shows seconds (`9:00:00 AM`).
+- **New widget "AAMT Calendar + Class"** (4x3, resizable): month calendar on the left, current/next class with live countdown on the right.
+- **Notes**: opens read-only; tap Edit to change. Class date per note, grouped list, checklist boxes, headings, auto-continuing lists.
+- **Modules**: upload PDFs/slides/docs/images per subject (Subject > Modules tab). Stored privately; open, share, rename, delete.
+- **Sharing**: share as readable message (with class date + last edited) or as a `.aamtnote` file; import from file or clipboard; duplicates ask Replace / Keep both.
+- All emoji/symbol icons replaced with vector icons (`res/drawable/ic_*.xml`).

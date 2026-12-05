@@ -51,11 +51,7 @@ class ScheduleListService : RemoteViewsService() {
 
         override fun getCount() = when (kind) { "today" -> classes.size; "tasks" -> tasks.size; else -> exams.size }
 
-        private fun fmt12(m: Int): String {
-            val h = m / 60
-            val h12 = if (h % 12 == 0) 12 else h % 12
-            return String.format(Locale.US, "%d:%02d:00 %s", h12, m % 60, if (h >= 12) "PM" else "AM")
-        }
+        private fun fmt12(m: Int): String = TimeFmt.clock(m)
 
         override fun getViewAt(position: Int): RemoteViews {
             return try {
@@ -65,7 +61,9 @@ class ScheduleListService : RemoteViewsService() {
                         val col = if (allDone) ((c.color and 0x00FFFFFF) or (0x80 shl 24)) else c.color
                         RemoteViews(ctx.packageName, R.layout.item_class).apply {
                             setInt(R.id.cBar, "setBackgroundColor", col)
-                            setTextViewText(R.id.cCode, if (allDone) c.id + "  ✓" else c.id)
+                            setTextViewText(R.id.cCode, c.id)
+                            setViewVisibility(R.id.cDone, if (allDone) android.view.View.VISIBLE else android.view.View.GONE)
+                            if (allDone) setInt(R.id.cDone, "setColorFilter", col)
                             setTextColor(R.id.cCode, col)
                             setTextViewText(R.id.cDesc, c.desc)
                             setTextColor(R.id.cDesc, if (allDone) Color.parseColor("#8FA0C0") else Color.WHITE)
@@ -91,7 +89,15 @@ class ScheduleListService : RemoteViewsService() {
                             setInt(R.id.xBar, "setBackgroundColor", x.color)
                             setTextViewText(R.id.xTitle, x.title)
                             setTextViewText(R.id.xSub, x.sub)
-                            setTextViewText(R.id.xTime, x.remaining)
+                            val left = x.atMs - System.currentTimeMillis()
+                            if (x.atMs > 0 && left in 1 until 48 * 3600_000L) {
+                                setViewVisibility(R.id.xTime, android.view.View.GONE)
+                                TimeFmt.countdown(this, R.id.xTimer, x.atMs, "%s")
+                            } else {
+                                TimeFmt.stopCountdown(this, R.id.xTimer)
+                                setViewVisibility(R.id.xTime, android.view.View.VISIBLE)
+                                setTextViewText(R.id.xTime, x.remaining)
+                            }
                         }
                     }
                 }

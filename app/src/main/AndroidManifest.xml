@@ -36,12 +36,46 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- a shared note file (.aamtnote) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/x-aamt-note" />
+            </intent-filter>
+            <!-- tapping a .aamtnote file in a file manager / chat download -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/x-aamt-note" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.aamtnote" />
+            </intent-filter>
         </activity>
         <activity
             android:name=".AlarmSettingsActivity"
             android:exported="false"
             android:label="AAMT Alarms"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <service android:name=".AssignmentMessagingService" android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
@@ -77,9 +111,11 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/schedule_small_info" />
         </receiver>
-        <receiver android:name=".ScheduleHorizontalWidget" android:exported="true" android:label="AAMT Calendar + Class">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/schedule_horizontal_info" />
+        <receiver android:name=".ScheduleWideWidget" android:exported="true" android:label="AAMT Calendar + Class">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/schedule_wide_info" />
         </receiver>
         <receiver android:name=".ScheduleWidget" android:exported="true">
             <intent-filter>

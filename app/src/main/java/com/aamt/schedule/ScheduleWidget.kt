@@ -11,7 +11,6 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
-import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
 import java.text.SimpleDateFormat
@@ -86,38 +85,20 @@ class ScheduleWidget : AppWidgetProvider() {
     private fun renderAll(ctx: Context) {
         val mgr = AppWidgetManager.getInstance(ctx)
         try { ScheduleSmallWidget.render(ctx) } catch (e: Exception) { }
-        try { ScheduleHorizontalWidget.render(ctx) } catch (e: Exception) { }
-        val ids = mgr.getAppWidgetIds(ComponentName(ctx, ScheduleWidget::class.java))
+        try { ScheduleWideWidget.render(ctx) } catch (e: Exception) { }
         val now = Calendar.getInstance()
         val today = try { ScheduleRepo.today(ctx, sem(ctx), now) } catch (e: Exception) { Today(emptyList(), null) }
-        if (ids.isNotEmpty()) {
-            mgr.updateAppWidget(ids, build(ctx, today, now))
-            for (lv in intArrayOf(R.id.listToday, R.id.listTasks, R.id.listExams))
-                try { mgr.notifyAppWidgetViewDataChanged(ids, lv) } catch (e: Exception) { }
-        }
-        // Keep the compact and horizontal widgets transitioning at class start/end too,
-        // even when the large tabbed widget is not installed.
-        scheduleNext(ctx, today, now)
+        scheduleNext(ctx, today, now)           // small + wide widgets need the class-boundary wake-up too
+        val ids = mgr.getAppWidgetIds(ComponentName(ctx, ScheduleWidget::class.java))
+        if (ids.isEmpty()) return
+        mgr.updateAppWidget(ids, build(ctx, today, now))
+        for (lv in intArrayOf(R.id.listToday, R.id.listTasks, R.id.listExams))
+            try { mgr.notifyAppWidgetViewDataChanged(ids, lv) } catch (e: Exception) { }
     }
 
     private fun sem(ctx: Context) = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE).getInt("sem", 2)
 
-    private fun fmt12(m: Int): String {
-        val h = m / 60
-        val h12 = if (h % 12 == 0) 12 else h % 12
-        return String.format(Locale.US, "%d:%02d:00 %s", h12, m % 60, if (h >= 12) "PM" else "AM")
-    }
-
-    private fun words(t: Int): String {
-        val h = t / 60
-        val m = t % 60
-        return when {
-            h > 0 && m > 0 -> "${h}h ${m}m 00s"
-            h > 0 -> "${h}h 00m 00s"
-            m > 0 -> "${m}m 00s"
-            else -> "00m 00s"
-        }
-    }
+    private fun fmt12(m: Int): String = TimeFmt.clock(m)
 
     private fun rid(ctx: Context, name: String) = ctx.resources.getIdentifier(name, "id", ctx.packageName)
 
@@ -140,35 +121,21 @@ class ScheduleWidget : AppWidgetProvider() {
         val upcoming = t.classes.filter { it.start > nowMin }
         val next = upcoming.firstOrNull()
 
-        // ---- next class line ----
-        v.setViewVisibility(R.id.nextCountdown, View.GONE)
-        v.setViewVisibility(R.id.nowCountdown, View.GONE)
+        // ---- next class line: text + a live, per-second countdown ----
+        val nowMs = now.timeInMillis
+        fun nextLine(text: String, color: Int, targetMs: Long? = null, fmt: String = "%s") {
+            v.setTextViewText(R.id.nextText, text)
+            v.setTextColor(R.id.nextText, color)
+            if (targetMs != null && targetMs > nowMs) TimeFmt.countdown(v, R.id.nextTimer, targetMs, fmt, color)
+            else TimeFmt.stopCountdown(v, R.id.nextTimer)
+        }
         when {
-            t.closure != null -> {
-                v.setTextViewText(R.id.nextLine, "NO CLASSES · " + t.closure.uppercase())
-                v.setTextColor(R.id.nextLine, Color.parseColor("#9FB0CF"))
-            }
-            next != null -> {
-                v.setTextViewText(R.id.nextLine,
-                    "NEXT  ${next.id} · ${fmt12(next.start)}")
-                v.setTextColor(R.id.nextLine, next.color)
-                val target = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, next.start / 60); set(Calendar.MINUTE, next.start % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-                v.setChronometer(R.id.nextCountdown, SystemClock.elapsedRealtime() + (target - System.currentTimeMillis()).coerceAtLeast(0), "Starts in %s", true)
-                if (Build.VERSION.SDK_INT >= 24) v.setChronometerCountDown(R.id.nextCountdown, true)
-                v.setViewVisibility(R.id.nextCountdown, View.VISIBLE)
-            }
-            current != null -> {
-                v.setTextViewText(R.id.nextLine, "LAST CLASS OF THE DAY")
-                v.setTextColor(R.id.nextLine, current.color)
-                val target = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, current.end / 60); set(Calendar.MINUTE, current.end % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-                v.setChronometer(R.id.nextCountdown, SystemClock.elapsedRealtime() + (target - System.currentTimeMillis()).coerceAtLeast(0), "Ends in %s", true)
-                if (Build.VERSION.SDK_INT >= 24) v.setChronometerCountDown(R.id.nextCountdown, true)
-                v.setViewVisibility(R.id.nextCountdown, View.VISIBLE)
-            }
-            else -> {
-                v.setTextViewText(R.id.nextLine, if (t.classes.isEmpty()) "NO CLASSES TODAY" else "NO MORE CLASSES TODAY")
-                v.setTextColor(R.id.nextLine, Color.parseColor("#9FB0CF"))
-            }
+            t.closure != null -> nextLine("NO CLASSES · " + t.closure.uppercase(), Color.parseColor("#9FB0CF"))
+            next != null -> nextLine("NEXT  ${next.id} · ${fmt12(next.start)} · in", next.color,
+                TimeFmt.atMinute(now, next.start))
+            current != null -> nextLine("LAST CLASS OF THE DAY · ends in", current.color,
+                TimeFmt.atMinute(now, current.end))
+            else -> nextLine(if (t.classes.isEmpty()) "NO CLASSES TODAY" else "NO MORE CLASSES TODAY", Color.parseColor("#9FB0CF"))
         }
 
         // ---- data for the other tabs ----
@@ -192,7 +159,6 @@ class ScheduleWidget : AppWidgetProvider() {
         v.setViewVisibility(R.id.paneExams, if (tab == 2) View.VISIBLE else View.GONE)
         v.setViewVisibility(R.id.paneCal, if (tab == 3) View.VISIBLE else View.GONE)
         v.setViewVisibility(R.id.nextLine, if (tab == 3) View.GONE else View.VISIBLE)
-        if (tab == 3) v.setViewVisibility(R.id.nextCountdown, View.GONE)
 
         // ======== TODAY pane ========
         val exam = try { ScheduleRepo.nextExam(ctx, sem, now) } catch (e: Exception) { null }
@@ -200,20 +166,25 @@ class ScheduleWidget : AppWidgetProvider() {
             v.setViewVisibility(R.id.examBar, View.VISIBLE)
             v.setTextViewText(R.id.examPhase, exam.phase)
             v.setTextViewText(R.id.examName, exam.name)
-            v.setTextViewText(R.id.examTime, exam.remaining)
+            if (exam.atMs > nowMs && exam.atMs - nowMs < 48 * 3600_000L) {
+                // under 48 hours: live H:MM:SS
+                v.setViewVisibility(R.id.examTime, View.GONE)
+                TimeFmt.countdown(v, R.id.examTimer, exam.atMs, "%s")
+            } else {
+                // further away than that the seconds are meaningless, so show days / hours / minutes
+                TimeFmt.stopCountdown(v, R.id.examTimer)
+                v.setViewVisibility(R.id.examTime, View.VISIBLE)
+                v.setTextViewText(R.id.examTime, exam.remaining)
+            }
         } else v.setViewVisibility(R.id.examBar, View.GONE)
 
         if (t.closure == null && current != null) {
             v.setViewVisibility(R.id.nowCard, View.VISIBLE)
-            v.setTextViewText(R.id.nowLabel, "CURRENT CLASS · TIME LEFT")
-            val endAt = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, current.end / 60); set(Calendar.MINUTE, current.end % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-            v.setChronometer(R.id.nowCountdown, SystemClock.elapsedRealtime() + (endAt - System.currentTimeMillis()).coerceAtLeast(0), "%s remaining", true)
-            if (Build.VERSION.SDK_INT >= 24) v.setChronometerCountDown(R.id.nowCountdown, true)
-            v.setViewVisibility(R.id.nowCountdown, View.VISIBLE)
+            TimeFmt.countdown(v, R.id.nowTimer, TimeFmt.atMinute(now, current.end), "NOW · %s LEFT", current.color)
             v.setTextViewText(R.id.nowCode, current.id)
             v.setTextViewText(R.id.nowDesc, current.desc + (if (current.prof.isNotEmpty()) " · " + current.prof else ""))
             v.setTextViewText(R.id.nowTime, fmt12(current.start) + "\n– " + fmt12(current.end))
-            for (id in intArrayOf(R.id.nowLabel, R.id.nowCode, R.id.nowDesc, R.id.nowTime)) v.setTextColor(id, current.color)
+            for (id in intArrayOf(R.id.nowCode, R.id.nowDesc, R.id.nowTime)) v.setTextColor(id, current.color)
             val pct = ((nowMin - current.start) * 100 / (current.end - current.start).coerceAtLeast(1)).coerceIn(0, 100)
             v.setProgressBar(R.id.nowProgress, 100, pct, false)
             v.setOnClickPendingIntent(R.id.nowCard, notesIntent(ctx, 49, current.id))
