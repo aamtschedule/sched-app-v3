@@ -227,11 +227,11 @@ class InkView(ctx: Context) : View(ctx) {
         val s = vals[Matrix.MSCALE_X]
         val w = cw * s
         val h = ch * s
-        var tx = vals[Matrix.MTRANSX]
-        var ty = vals[Matrix.MTRANSY]
+        var tx = vals[Matrix.MTRANS_X]
+        var ty = vals[Matrix.MTRANS_Y]
         tx = if (w <= width) (width - w) / 2f else tx.coerceIn(width - w, 0f)
         ty = if (h <= height) (height - h) / 2f else ty.coerceIn(height - h, 0f)
-        m.postTranslate(tx - vals[Matrix.MTRANSX], ty - vals[Matrix.MTRANSY])
+        m.postTranslate(tx - vals[Matrix.MTRANS_X], ty - vals[Matrix.MTRANS_Y])
     }
 
     override fun onDraw(canvas: Canvas) {
