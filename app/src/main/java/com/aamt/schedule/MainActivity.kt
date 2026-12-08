@@ -128,14 +128,14 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Pull newest data; foreground polling is every five minutes while this screen is visible. */
+    /** Request a refresh while visible; ScheduleRepo throttles actual network reads and shares its cache. */
     private fun syncSoon(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && LiveSyncService.running) return   // the live service is already keeping data fresh
         if (!force && now - lastSync < foregroundRefreshInterval) return
         lastSync = now
         val app = applicationContext
-        Thread { try { SyncWorker.runNow(app, true, !force) } catch (_: Exception) { } }.start()
+        Thread { try { SyncWorker.runNow(app, true, !force, forceNetwork = force) } catch (_: Exception) { } }.start()
     }
 
     override fun onStart() {

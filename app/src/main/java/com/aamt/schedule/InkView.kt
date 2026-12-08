@@ -182,12 +182,12 @@ class InkView(ctx: Context) : View(ctx) {
     }
 
     /** Transparent drawing layer that shares the exact bounds of the note text beneath it. */
-    fun setOverlay(list: List<Stroke>) {
+    fun setOverlay(list: List<Stroke>, pageWidth: Int = 1200, pageHeight: Int = 2000) {
         overlayOnly = true
         page = null
         paper = Color.TRANSPARENT
-        cw = 1200f
-        ch = 2000f
+        cw = pageWidth.coerceAtLeast(1).toFloat()
+        ch = pageHeight.coerceAtLeast(1).toFloat()
         load(list)
     }
 
@@ -217,6 +217,18 @@ class InkView(ctx: Context) : View(ctx) {
 
     fun resizeSelected(factor: Float) = transformSelected(factor, 0f)
     fun rotateSelected(degrees: Float) = transformSelected(1f, degrees)
+
+    fun deleteSelected() {
+        val selected = selectedStroke ?: return
+        val index = strokes.indexOf(selected)
+        if (index < 0) return
+        val removed = copyStroke(selected)
+        strokes.removeAt(index)
+        selectedStroke = null
+        record(Act(null, listOf(Pair(index, removed))))
+        invalidate()
+        onChange?.invoke()
+    }
 
     private fun transformSelected(factor: Float, degrees: Float) {
         val old = selectedStroke ?: return
@@ -296,8 +308,20 @@ class InkView(ctx: Context) : View(ctx) {
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
         if (overlayOnly && w > 0 && h > 0) {
+            val oldHeight = ch
+            val newHeight = h.toFloat()
+            // The note grows as text is added. Preserve each stroke's absolute Y position
+            // instead of stretching its normalized coordinate over the new page height.
+            if (oldHeight > 0f && oldHeight != newHeight) {
+                val factor = oldHeight / newHeight
+                for (stroke in strokes) {
+                    for (i in 1 until stroke.pts.size step 2) stroke.pts[i] *= factor
+                    stroke.path = null
+                }
+                selectedStroke?.path = null
+            }
             cw = w.toFloat()
-            ch = h.toFloat()
+            ch = newHeight
         }
         fitToView()
     }

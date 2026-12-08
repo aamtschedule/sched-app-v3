@@ -20,7 +20,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
 
     companion object {
         /** Fetch + notify + re-plan alarms + redraw widget. Safe to call from any background thread. */
-        fun runNow(ctx: Context, checkNotifications: Boolean = true, silent: Boolean = false): Boolean {
+        fun runNow(ctx: Context, checkNotifications: Boolean = true, silent: Boolean = false, forceNetwork: Boolean = false): Boolean {
             val p = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
             if (!silent) {
                 p.edit().putBoolean("syncing", true).apply()
@@ -30,7 +30,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             var changed = false
             val oldAssignmentIds = assignmentIds(ctx)
             try {
-                ok = ScheduleRepo.fetchAll(ctx)
+                ok = ScheduleRepo.fetchAll(ctx, forceNetwork)
                 changed = ok && ScheduleRepo.lastChanged
                 if (ok && (changed || !silent)) {
                     if (checkNotifications) try { Notifier.check(ctx) } catch (_: Exception) { }
@@ -43,7 +43,7 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
             } catch (e: Exception) {
             } finally {
                 if (!silent) p.edit().putBoolean("syncing", false).apply()
-                if (!silent || changed) ScheduleWidget.requestRender(ctx)
+                if (!silent || changed || !ok) ScheduleWidget.requestRender(ctx)
             }
             return ok
         }

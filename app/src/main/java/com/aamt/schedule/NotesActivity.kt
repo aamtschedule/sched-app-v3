@@ -1421,7 +1421,7 @@ class NotesActivity : Activity() {
         val body = TextView(this)
         body.textSize = 16f
         body.setTextColor(BODY)
-        body.setLineSpacing(dp(4).toFloat(), 1f)
+        body.setLineSpacing(dp(3).toFloat(), 1f)
         body.setLinkTextColor(s.color)
         readBody = body
         if (n.optString("body").isBlank()) {
@@ -1440,13 +1440,13 @@ class NotesActivity : Activity() {
         val canvasData = if (canvasId.isNotBlank() && SketchStore.exists(this, canvasId)) SketchStore.load(this, canvasId) else null
         if (canvasData != null) {
             // Read mode shows the same note page: typed content with its ink annotations layered over it.
-            body.minHeight = dp(600)
+            body.minHeight = dp(420)
             body.setPadding(dp(18), dp(16), dp(18), dp(18))
             val page = FrameLayout(this)
             page.background = rounded(CARD2, 10, STROKE)
             page.addView(body, FrameLayout.LayoutParams(MATCH, WRAP))
             val ink = InkView(this)
-            ink.setOverlay(canvasData.strokes)
+            ink.setOverlay(canvasData.strokes, canvasData.width, canvasData.height)
             ink.mode = InkView.Mode.TEXT
             page.addView(ink, FrameLayout.LayoutParams(MATCH, MATCH))
             box.addView(page, lp(MATCH, WRAP, 0f, 0, 0, 0, 14))
@@ -1531,15 +1531,11 @@ class NotesActivity : Activity() {
                 }
                 l.startsWith("## ") -> {
                     sb.append(l.substring(3))
-                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(RelativeSizeSpan(1.15f), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(ForegroundColorSpan(Color.WHITE), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(NoteHeadingSpan(1.15f, Color.WHITE), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 l.startsWith("# ") -> {
                     sb.append(l.substring(2))
-                    sb.setSpan(StyleSpan(Typeface.BOLD), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(RelativeSizeSpan(1.35f), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(ForegroundColorSpan(accent), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    sb.setSpan(NoteHeadingSpan(1.35f, accent), start, sb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 else -> sb.append(l)
             }
@@ -1628,7 +1624,7 @@ class NotesActivity : Activity() {
         body.gravity = Gravity.TOP or Gravity.START
         body.setBackgroundColor(Color.TRANSPARENT)
         body.setPadding(dp(18), dp(16), dp(18), dp(18))
-        body.minHeight = dp(600)
+        body.minHeight = dp(420)
         body.isVerticalScrollBarEnabled = false
         body.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         body.setText(n.optString("body"))
@@ -1658,7 +1654,7 @@ class NotesActivity : Activity() {
         val canvasId = n.optString("canvasId").ifBlank { "note_canvas_" + uidOf(n) }
         val savedCanvas = if (SketchStore.exists(this, canvasId)) SketchStore.load(this, canvasId) else null
         val ink = InkView(this)
-        ink.setOverlay(savedCanvas?.strokes ?: emptyList())
+        ink.setOverlay(savedCanvas?.strokes ?: emptyList(), savedCanvas?.width ?: 1200, savedCanvas?.height ?: 2000)
         ink.mode = InkView.Mode.TEXT
         val canvasFrame = FrameLayout(this)
         canvasFrame.background = rounded(CARD2, 10, STROKE)
@@ -1678,7 +1674,8 @@ class NotesActivity : Activity() {
             listOf(
                 icon(R.drawable.ic_scale_up, MUTED, 20, 8, "Enlarge selected drawing") { ink.resizeSelected(1.15f) },
                 icon(R.drawable.ic_scale_down, MUTED, 20, 8, "Shrink selected drawing") { ink.resizeSelected(0.87f) },
-                icon(R.drawable.ic_rotate, MUTED, 20, 8, "Rotate selected drawing") { ink.rotateSelected(15f) }
+                icon(R.drawable.ic_rotate, MUTED, 20, 8, "Rotate selected drawing") { ink.rotateSelected(15f) },
+                icon(R.drawable.ic_trash, Color.parseColor("#FF6B6B"), 18, 6, "Delete selected annotation") { ink.deleteSelected() }
             ), InkView.Mode.TEXT,
             onModeChanged = {
                 if (ink.mode == InkView.Mode.TEXT) {
@@ -1686,7 +1683,7 @@ class NotesActivity : Activity() {
                     (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
                         .showSoftInput(body, InputMethodManager.SHOW_IMPLICIT)
                 }
-            }, includeTextTool = true)
+            }, includeTextTool = true, compact = true)
         ink.onChange = {
             inkTools.refresh()
             if (SketchStore.save(this, canvasId, ink.strokes, false,
@@ -1705,11 +1702,11 @@ class NotesActivity : Activity() {
         tools.orientation = LinearLayout.HORIZONTAL
         tools.gravity = Gravity.CENTER_VERTICAL
         tools.setBackgroundColor(CARD)
-        tools.setPadding(dp(6), dp(2), dp(14), dp(2))
-        tools.addView(icon(R.drawable.ic_checklist, MUTED, 22, 10, "Checklist") { togglePrefix(NoteFormat.OFF) })
-        tools.addView(icon(R.drawable.ic_bullet, MUTED, 22, 10, "Bullet list") { togglePrefix("\u2022 ") })
-        tools.addView(icon(R.drawable.ic_heading, MUTED, 22, 10, "Heading") { cycleHeading() })
-        tools.addView(icon(R.drawable.ic_highlight, MUTED, 22, 10, "Text highlight formatting") { toggleHighlight() })
+        tools.setPadding(dp(4), dp(1), dp(8), dp(1))
+        tools.addView(icon(R.drawable.ic_checklist, MUTED, 18, 6, "Checklist") { togglePrefix(NoteFormat.OFF) })
+        tools.addView(icon(R.drawable.ic_bullet, MUTED, 18, 6, "Bullet list") { togglePrefix("\u2022 ") })
+        tools.addView(icon(R.drawable.ic_heading, MUTED, 18, 6, "Heading") { cycleHeading() })
+        tools.addView(icon(R.drawable.ic_highlight, MUTED, 18, 6, "Text highlight formatting") { toggleHighlight() })
         val cnt = tv("", 11f, DIM)
         cnt.gravity = Gravity.END
         counter = cnt
@@ -1737,29 +1734,45 @@ class NotesActivity : Activity() {
         body.addTextChangedListener(w)
     }
 
-    /** Shows the "[ ]" / "[x]" at the start of a line as a drawn checkbox. */
+    /** Live preview: heading sizes and highlights are identical to the saved/read page. */
     private fun applyMarkers(body: EditText, accent: Int) {
         val e = body.text
         for (sp in e.getSpans(0, e.length, IconSpan::class.java)) e.removeSpan(sp)
-        val size = (body.textSize * 1.2f).toInt()
-        var pos = 0
-        for (l in e.toString().split("\n")) {
-            if (NoteFormat.isCheck(l)) {
-                e.setSpan(IconSpan(checkDrawable(l.startsWith(NoteFormat.ON), accent, size), dp(4)),
-                    pos, pos + 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            pos += l.length + 1
-        }
         for (sp in e.getSpans(0, e.length, HlBg::class.java)) e.removeSpan(sp)
         for (sp in e.getSpans(0, e.length, HlInk::class.java)) e.removeSpan(sp)
-        for (sp in e.getSpans(0, e.length, HlMark::class.java)) e.removeSpan(sp)
-        for (m in NoteFormat.HL.findAll(e.toString())) {
+        for (sp in e.getSpans(0, e.length, NoteHeadingSpan::class.java)) e.removeSpan(sp)
+        for (sp in e.getSpans(0, e.length, NoteZeroWidthSpan::class.java)) e.removeSpan(sp)
+
+        val size = (body.textSize * 1.2f).toInt()
+        var pos = 0
+        for (line in e.toString().split("\n")) {
+            when {
+                NoteFormat.isCheck(line) -> {
+                    val on = line.startsWith(NoteFormat.ON)
+                    if (line.length >= 4) e.setSpan(
+                        IconSpan(checkDrawable(on, accent, size), dp(8)),
+                        pos, pos + 4, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                line.startsWith("## ") -> {
+                    e.setSpan(NoteZeroWidthSpan(), pos, pos + 3, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (line.length > 3) e.setSpan(NoteHeadingSpan(1.15f, Color.WHITE), pos + 3, pos + line.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                line.startsWith("# ") -> {
+                    e.setSpan(NoteZeroWidthSpan(), pos, pos + 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (line.length > 2) e.setSpan(NoteHeadingSpan(1.35f, accent), pos + 2, pos + line.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+            pos += line.length + 1
+        }
+
+        // Markdown highlight delimiters are stored, but occupy no layout width while editing.
+        for (m in NoteFormat.HL.findAll(e.toString()).toList().asReversed()) {
             val st = m.range.first
             val en = m.range.last + 1
+            e.setSpan(NoteZeroWidthSpan(), st, st + 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            e.setSpan(NoteZeroWidthSpan(), en - 2, en, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             e.setSpan(HlBg(HL_BG), st + 2, en - 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             e.setSpan(HlInk(INK), st + 2, en - 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-            e.setSpan(HlMark(DIM), st, st + 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-            e.setSpan(HlMark(DIM), en - 2, en, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 

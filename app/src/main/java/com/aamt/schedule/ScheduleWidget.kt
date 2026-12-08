@@ -80,7 +80,7 @@ class ScheduleWidget : AppWidgetProvider() {
                 renderAll(context)                       // show cached data right away
                 val pending = goAsync()
                 Thread {
-                    try { SyncWorker.runNow(context) }   // fetch, notify, redraw
+                    try { SyncWorker.runNow(context, forceNetwork = (intent?.action == ACTION_SYNC)) }   // fetch, notify, redraw
                     catch (e: Exception) { }
                     finally { pending.finish() }
                 }.start()

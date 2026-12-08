@@ -25,7 +25,8 @@ class InkToolbar(
     private val extra: List<View> = emptyList(),
     startMode: InkView.Mode = InkView.Mode.VIEW,
     private val onModeChanged: (() -> Unit)? = null,
-    private val includeTextTool: Boolean = false
+    private val includeTextTool: Boolean = false,
+    private val compact: Boolean = false
 ) {
     val view = LinearLayout(ctx)
     private val colorRow = LinearLayout(ctx)
@@ -61,10 +62,12 @@ class InkToolbar(
             val b = ImageView(ctx)
             b.setImageResource(res)
             b.contentDescription = desc
-            b.setPadding(dp(11), dp(11), dp(11), dp(11))
+            val size = if (compact) 38 else 50
+            val inset = if (compact) 7 else 11
+            b.setPadding(dp(inset), dp(inset), dp(inset), dp(inset))
             b.setOnClickListener { select(mode) }
             toolViews[mode] = b
-            tools.addView(b, LinearLayout.LayoutParams(dp(50), dp(50)).also { it.setMargins(dp(2), 0, dp(2), 0) })
+            tools.addView(b, LinearLayout.LayoutParams(dp(size), dp(size)).also { it.setMargins(dp(1), 0, dp(1), 0) })
         }
         if (includeTextTool) tool(InkView.Mode.TEXT, R.drawable.ic_note, "Edit text")
         tool(InkView.Mode.VIEW, R.drawable.ic_move, "Move and zoom")
@@ -78,15 +81,18 @@ class InkToolbar(
         undoBtn = ImageView(ctx)
         undoBtn.setImageResource(R.drawable.ic_undo)
         undoBtn.contentDescription = "Undo"
-        undoBtn.setPadding(dp(12), dp(12), dp(12), dp(12))
+        val actionSize = if (compact) 38 else 46
+        val actionHeight = if (compact) 38 else 50
+        val actionInset = if (compact) 8 else 12
+        undoBtn.setPadding(dp(actionInset), dp(actionInset), dp(actionInset), dp(actionInset))
         undoBtn.setOnClickListener { ink.undo(); refresh() }
-        tools.addView(undoBtn, LinearLayout.LayoutParams(dp(46), dp(50)))
+        tools.addView(undoBtn, LinearLayout.LayoutParams(dp(actionSize), dp(actionHeight)))
         redoBtn = ImageView(ctx)
         redoBtn.setImageResource(R.drawable.ic_redo)
         redoBtn.contentDescription = "Redo"
-        redoBtn.setPadding(dp(12), dp(12), dp(12), dp(12))
+        redoBtn.setPadding(dp(actionInset), dp(actionInset), dp(actionInset), dp(actionInset))
         redoBtn.setOnClickListener { ink.redo(); refresh() }
-        tools.addView(redoBtn, LinearLayout.LayoutParams(dp(46), dp(50)))
+        tools.addView(redoBtn, LinearLayout.LayoutParams(dp(actionSize), dp(actionHeight)))
         val toolScroll = HorizontalScrollView(ctx)
         toolScroll.isHorizontalScrollBarEnabled = false
         toolScroll.addView(tools, FrameLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -148,7 +154,9 @@ class InkToolbar(
                 if (ink.mode == InkView.Mode.PEN) ink.penColor = c else ink.hlColor = c
                 buildColors()
             }
-            colorRow.addView(d, LinearLayout.LayoutParams(dp(30), dp(30)).also { it.setMargins(dp(5), dp(3), dp(5), dp(3)) })
+            val swatch = if (compact) 22 else 30
+            val margin = if (compact) 3 else 5
+            colorRow.addView(d, LinearLayout.LayoutParams(dp(swatch), dp(swatch)).also { it.setMargins(dp(margin), dp(2), dp(margin), dp(2)) })
         }
     }
 

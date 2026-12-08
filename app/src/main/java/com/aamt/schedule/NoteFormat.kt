@@ -33,6 +33,28 @@ class HlBg(c: Int) : android.text.style.BackgroundColorSpan(c)
 class HlInk(c: Int) : android.text.style.ForegroundColorSpan(c)
 class HlMark(c: Int) : android.text.style.ForegroundColorSpan(c)
 
+
+/** H1/H2 style shared by the editor and read-only note page. */
+class NoteHeadingSpan(private val factor: Float, private val color: Int) : android.text.style.MetricAffectingSpan() {
+    override fun updateMeasureState(paint: android.text.TextPaint) {
+        paint.textSize *= factor
+        paint.isFakeBoldText = true
+    }
+    override fun updateDrawState(paint: android.text.TextPaint) {
+        paint.textSize *= factor
+        paint.isFakeBoldText = true
+        paint.color = color
+    }
+}
+
+/** Keeps Markdown syntax in the stored text without letting marker characters affect page layout. */
+class NoteZeroWidthSpan : android.text.style.ReplacementSpan() {
+    override fun getSize(paint: android.graphics.Paint, text: CharSequence, start: Int, end: Int,
+                         fm: android.graphics.Paint.FontMetricsInt?): Int = 0
+    override fun draw(canvas: android.graphics.Canvas, text: CharSequence, start: Int, end: Int,
+                      x: Float, top: Int, y: Int, bottom: Int, paint: android.graphics.Paint) = Unit
+}
+
 /** A note as it travels between phones. */
 data class SketchPack(val id: String, val png: String, val ink: String)
 

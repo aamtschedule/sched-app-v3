@@ -15,9 +15,8 @@ import java.util.Calendar
 import androidx.core.app.ServiceCompat
 
 /**
- * Keeps the widget live: while the screen is on it pulls fresh data every FETCH_MS and
- * redraws the widget the moment anything changes (and at every minute change so the
- * "in 5m" countdowns stay exact). Pauses while the screen is off to save battery.
+ * Keeps widget countdowns live. The widget redraws each minute, while ScheduleRepo
+ * independently throttles network reads and shares one cached result across widgets.
  */
 class LiveSyncService : Service() {
     @Volatile private var alive = false
@@ -171,8 +170,8 @@ class LiveSyncService : Service() {
     }
 
     companion object {
-        /** How often fresh data is pulled while the screen is on. Lower = faster, but more Firestore reads. */
-        const val FETCH_MS = 1500L
+        /** UI/countdown check interval. ScheduleRepo separately limits actual Firestore reads to 10 minutes. */
+        const val FETCH_MS = 60_000L
         const val ACTION_STOP = "com.aamt.schedule.LIVE_STOP"
         private const val CHANNEL = "aamt_live_v2"
         private const val OLD_CHANNEL = "aamt_live"
