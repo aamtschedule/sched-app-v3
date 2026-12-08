@@ -203,6 +203,7 @@ object ScheduleRepo {
             var lastErr = ""
             val okC = java.util.concurrent.atomic.AtomicInteger(0)
             val chg = java.util.concurrent.atomic.AtomicBoolean(false)
+            val eventsOk = java.util.concurrent.atomic.AtomicBoolean(false)
             fun doCol(col: String) {
                 try {
                     var token: String? = if (useAuth) anonToken(ctx, key) else null
@@ -229,6 +230,7 @@ object ScheduleRepo {
                         val txt = d.toString()
                         if (txt != p.getString("c_$col", null)) { p.edit().putString("c_$col", txt).apply(); chg.set(true) }
                         okC.incrementAndGet()
+                        if (col == "events") eventsOk.set(true)
                     } else lastErr = "Sync failed (${r.code})"
                 } catch (e: Exception) { lastErr = "Offline" }
             }
@@ -242,6 +244,7 @@ object ScheduleRepo {
             val ed = p.edit().putLong("sync_time", now)
                 .putBoolean("sync_ok", okCount == COLS.size)
                 .putString("sync_msg", if (okCount in 1 until COLS.size) "Partly updated" else lastErr)
+            if (eventsOk.get()) ed.putBoolean("events_sync_ok", true).putLong("events_sync_ok_time", now)
             if (okCount > 0) ed.putLong("sync_ok_time", now)
             ed.apply()
             lastChanged = changed
@@ -434,6 +437,26 @@ object ScheduleRepo {
     fun shortDate(dk: String): String =
         try { val p = dk.split("-"); MONTHS[p[1].toInt() - 1] + " " + p[2].toInt() } catch (e: Exception) { dk }
 
+    private fun taskDate(raw: String): String {
+        val value = raw.trim()
+        if (value.isEmpty()) return ""
+        // Firestore timestampValue / ISO dates may include a time and timezone.
+        Regex("^(\\d{4}-\\d{2}-\\d{2})").find(value)?.let { return it.groupValues[1] }
+        // Some older records store dates as epoch milliseconds or seconds.
+        val number = value.toLongOrNull()
+        if (number != null && number > 1000000000L) {
+            val millis = if (number < 100000000000L) number * 1000L else number
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(millis))
+        }
+        val patterns = listOf("M/d/yyyy", "MM/dd/yyyy", "d/M/yyyy", "dd/MM/yyyy")
+        for (pattern in patterns) try {
+            val f = SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+            val d = f.parse(value) ?: continue
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(d)
+        } catch (_: Exception) { }
+        return ""
+    }
+
     fun tasks(ctx: Context, sem: Int, now: Calendar, done: Set<String>): List<TaskItem> {
         val data = sched(ctx)
         val base = data.getJSONObject(sem.toString()).getJSONArray("courses")
@@ -448,7 +471,7 @@ object ScheduleRepo {
             var m: JSONObject? = null
             for (i in 0 until subjects.length()) {
                 val x = subjects.getJSONObject(i)
-                if (firstNonEmpty(x.s("courseId"), x.s("id")) == id) { m = x; break }
+                if (firstNonEmpty(x.s("courseId"), x.s("subjectId"), x.s("id")) == id) { m = x; break }
             }
             var b: JSONObject? = null
             for (i in 0 until base.length()) { val x = base.getJSONObject(i); if (x.s("id") == id) { b = x; break } }
@@ -459,40 +482,65 @@ object ScheduleRepo {
         val tasks = ArrayList<Pair<Long, TaskItem>>()
         val evs = ArrayList<Pair<Long, TaskItem>>()
         for (i in 0 until events.length()) {
-            val e = events.getJSONObject(i)
+            val e = events.optJSONObject(i) ?: continue
             try {
-                val sid = firstNonEmpty(e.s("subjectId"), e.s("courseId"))
+                val sid = firstNonEmpty(e.s("subjectId"), e.s("courseId"), e.s("subject"), e.s("course"))
+                // Only hide a record when its course is positively identified as belonging to the other semester.
                 if (sid.isNotEmpty() && otherIds.contains(sid)) continue
-                val type = e.s("type").trim().lowercase(Locale.US)
-                val id = e.s("id")
-                val name = firstNonEmpty(e.s("name"), "Untitled")
+                val type = firstNonEmpty(e.s("type"), e.s("taskType"), e.s("category"))
+                    .trim().lowercase(Locale.US)
+                val id = firstNonEmpty(e.s("id"), e.s("eventId"), "event_$i")
+                val name = firstNonEmpty(e.s("name"), e.s("title"), e.s("taskName"), e.s("task"), e.s("description"), "Untitled task")
                 val col = if (sid.isNotEmpty()) colorOf(sid) else Color.parseColor("#f0a500")
+                val isEvent = type in setOf("event", "school event", "activity event")
                 val typeName = when (type) {
-                    "assignment" -> "Assignment"; "reminder" -> "Bring / Review"; "event" -> "Event"
-                    else -> if (type.isEmpty()) "Task" else type.replaceFirstChar { it.uppercase() }
+                    "assignment", "homework", "quiz", "project" -> "Assignment"
+                    "reminder", "bring", "review", "bring/review", "bring-review", "things to bring" -> "Bring / Review"
+                    "event", "school event", "activity event" -> "Event"
+                    "", "task", "todo", "to-do", "requirement", "activity" -> "Task"
+                    else -> type.replaceFirstChar { it.uppercase() }
                 }
-                if (type == "event") {
-                    val d = firstNonEmpty(e.s("eventDate"), e.s("date"))
-                    if (d.isEmpty()) continue
-                    val n = dayNum(d) - today
-                    if (n < 0) continue
-                    val sub = (if (sid.isNotEmpty()) "$sid · " else "") + "$typeName · " + shortDate(d)
-                    evs.add(Pair(n, TaskItem(id, name, sub, if (n == 0L) "Today" else "${n}d",
-                        Color.parseColor("#4cc38a"), col, true)))
+                val rawDate = if (isEvent) firstNonEmpty(e.s("eventDate"), e.s("date"), e.s("startDate"))
+                              else firstNonEmpty(e.s("deadline"), e.s("dueDate"), e.s("dateDue"), e.s("due"), e.s("date"))
+                val date = taskDate(rawDate)
+                val delta = if (date.isNotEmpty()) try { dayNum(date) - today } catch (_: Exception) { Long.MAX_VALUE } else Long.MAX_VALUE
+                val description = firstNonEmpty(e.s("description"), e.s("details"))
+                val sub = listOfNotNull(
+                    sid.takeIf { it.isNotBlank() },
+                    typeName,
+                    if (date.isNotEmpty()) shortDate(date) else "No due date",
+                    description.takeIf { it.isNotBlank() && it != name }
+                ).joinToString(" · ")
+                if (isEvent) {
+                    if (date.isNotEmpty() && delta < 0) continue
+                    val chip = if (date.isEmpty()) "No date" else if (delta == 0L) "Today" else if (delta == 1L) "Tomorrow" else if (delta == Long.MAX_VALUE) "No date" else "${delta}d"
+                    evs.add(Pair(if (date.isEmpty()) Long.MAX_VALUE else delta,
+                        TaskItem(id, name, sub, chip, Color.parseColor("#4cc38a"), col, true)))
                 } else {
-                    val d = firstNonEmpty(e.s("deadline"), e.s("dueDate"), e.s("date"))
-                    if (d.isEmpty() || done.contains(id)) continue
-                    val n = dayNum(d) - today
-                    val chip = when { n < 0 -> "Overdue"; n == 0L -> "Today"; n == 1L -> "Tomorrow"; else -> "${n}d" }
-                    val cc = Color.parseColor(when { n < 0 -> "#ff5a5f"; n == 0L -> "#f0a500"; else -> "#9fb0cf" })
-                    val sub = (if (sid.isNotEmpty()) "$sid · " else "") + "$typeName · " + shortDate(d)
-                    tasks.add(Pair(n, TaskItem(id, name, sub, chip, cc, col, false)))
+                    val status = e.s("status").trim().lowercase(Locale.US)
+                    if (done.contains(id) || e.optBoolean("completed", false) || e.optBoolean("isCompleted", false) ||
+                        status in setOf("completed", "complete", "done", "finished")) continue
+                    val chip = when {
+                        date.isEmpty() -> "No date"
+                        delta < 0 -> "Overdue"
+                        delta == 0L -> "Today"
+                        delta == 1L -> "Tomorrow"
+                        else -> "${delta}d"
+                    }
+                    val cc = Color.parseColor(when { delta < 0 -> "#ff5a5f"; delta == 0L -> "#f0a500"; else -> "#9fb0cf" })
+                    tasks.add(Pair(if (date.isEmpty()) Long.MAX_VALUE else delta, TaskItem(id, name, sub, chip, cc, col, false)))
                 }
-            } catch (ex: Exception) { }
+            } catch (_: Exception) { }
         }
         tasks.sortBy { it.first }
         evs.sortBy { it.first }
         return tasks.map { it.second } + evs.map { it.second }
+    }
+
+    fun tasksEmptyMessage(ctx: Context): String {
+        val p = prefs(ctx)
+        return if (p.getBoolean("events_sync_ok", false)) "No pending tasks or events"
+        else "Task data has not synced yet · connect to the internet and refresh"
     }
 
     // ---------- exams tab ----------
@@ -559,10 +607,12 @@ object ScheduleRepo {
         val events = arr(ctx, "events")
         for (i in 0 until events.length()) {
             val e = events.getJSONObject(i)
-            val sid = e.s("subjectId")
+            val sid = firstNonEmpty(e.s("subjectId"), e.s("courseId"), e.s("subject"), e.s("course"))
             if (sid.isNotEmpty() && other.contains(sid)) continue
-            if (e.s("type") == "event") { if (e.s("eventDate").isNotEmpty()) items.add(e.s("eventDate")) }
-            else if (e.s("deadline").isNotEmpty() && !done.contains(e.s("id"))) items.add(e.s("deadline"))
+            val type = firstNonEmpty(e.s("type"), e.s("taskType")).trim().lowercase(Locale.US)
+            val date = if (type == "event") taskDate(firstNonEmpty(e.s("eventDate"), e.s("date"), e.s("startDate")))
+                       else taskDate(firstNonEmpty(e.s("deadline"), e.s("dueDate"), e.s("dateDue"), e.s("due"), e.s("date")))
+            if (date.isNotEmpty() && (type == "event" || !done.contains(e.s("id")))) items.add(date)
         }
         val ex = arr(ctx, "examDates")
         for (i in 0 until ex.length()) {
@@ -582,10 +632,11 @@ object ScheduleRepo {
         val events = arr(ctx, "events")
         for (i in 0 until events.length()) {
             val e = events.getJSONObject(i)
-            val sid = e.s("subjectId")
+            val sid = firstNonEmpty(e.s("subjectId"), e.s("courseId"), e.s("subject"), e.s("course"))
             if (sid.isNotEmpty() && other.contains(sid)) continue
-            if (e.s("type") == "event") bump(e.s("eventDate"), 1)
-            else if (!done.contains(e.s("id"))) bump(e.s("deadline"), 0)
+            val type = firstNonEmpty(e.s("type"), e.s("taskType")).trim().lowercase(Locale.US)
+            if (type == "event") bump(taskDate(firstNonEmpty(e.s("eventDate"), e.s("date"), e.s("startDate"))), 1)
+            else if (!done.contains(e.s("id"))) bump(taskDate(firstNonEmpty(e.s("deadline"), e.s("dueDate"), e.s("dateDue"), e.s("due"), e.s("date"))), 0)
         }
         val ex = arr(ctx, "examDates")
         for (i in 0 until ex.length()) {
@@ -648,11 +699,14 @@ object ScheduleRepo {
         val events = arr(ctx, "events")
         for (i in 0 until events.length()) {
             val e = events.getJSONObject(i)
-            val sid = e.s("subjectId")
+            val sid = firstNonEmpty(e.s("subjectId"), e.s("courseId"), e.s("subject"), e.s("course"))
             if (sid.isNotEmpty() && other.contains(sid)) continue
-            val name = firstNonEmpty(e.s("name"), "Untitled")
-            if (e.s("type") == "event") { if (e.s("eventDate") == dk) out.add("Event: $name") }
-            else if (e.s("deadline") == dk && !done.contains(e.s("id")))
+            val type = firstNonEmpty(e.s("type"), e.s("taskType")).trim().lowercase(Locale.US)
+            val name = firstNonEmpty(e.s("name"), e.s("title"), e.s("taskName"), e.s("task"), "Untitled")
+            val date = if (type == "event") taskDate(firstNonEmpty(e.s("eventDate"), e.s("date"), e.s("startDate")))
+                       else taskDate(firstNonEmpty(e.s("deadline"), e.s("dueDate"), e.s("dateDue"), e.s("due"), e.s("date")))
+            if (type == "event") { if (date == dk) out.add("Event: $name") }
+            else if (date == dk && !done.contains(e.s("id")))
                 out.add("Due: $name" + (if (sid.isNotEmpty()) " ($sid)" else ""))
         }
         val ex = arr(ctx, "examDates")

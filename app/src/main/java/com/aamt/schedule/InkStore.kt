@@ -90,20 +90,26 @@ object SketchStore {
     fun json(ctx: Context, id: String) = File(dir(ctx), "$id.json")
     fun exists(ctx: Context, id: String) = png(ctx, id).exists()
 
-    class Loaded(val strokes: ArrayList<Stroke>, val light: Boolean)
+    class Loaded(val strokes: ArrayList<Stroke>, val light: Boolean,
+                 val width: Int = W, val height: Int = H)
 
     fun load(ctx: Context, id: String): Loaded? = try {
         val o = JSONObject(json(ctx, id).readText())
-        Loaded(Ink.fromJson(o.optJSONArray("s")), o.optString("paper") == "light")
+        Loaded(Ink.fromJson(o.optJSONArray("s")), o.optString("paper") == "light",
+            o.optInt("w", W).coerceAtLeast(1), o.optInt("h", H).coerceAtLeast(1))
     } catch (e: Exception) { null }
 
-    fun save(ctx: Context, id: String, strokes: List<Stroke>, light: Boolean): Boolean {
+    fun save(ctx: Context, id: String, strokes: List<Stroke>, light: Boolean,
+             width: Int = W, height: Int = H): Boolean {
         return try {
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
             val paper = if (light) LIGHT else DARK
-            val bmp = Ink.render(null, paper, W.toFloat(), H.toFloat(), strokes, W)
+            val bmp = Ink.render(null, paper, w.toFloat(), h.toFloat(), strokes, w)
             png(ctx, id).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
             bmp.recycle()
-            val o = JSONObject().put("paper", if (light) "light" else "dark").put("s", Ink.toJson(strokes))
+            val o = JSONObject().put("paper", if (light) "light" else "dark")
+                .put("w", w).put("h", h).put("s", Ink.toJson(strokes))
             json(ctx, id).writeText(o.toString())
             BackupStore.requestMirror(ctx)
             true

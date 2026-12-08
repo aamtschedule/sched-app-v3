@@ -38,7 +38,8 @@ data class SketchPack(val id: String, val png: String, val ink: String)
 
 data class SharedNote(val uid: String, val title: String, val body: String,
                       val classDate: String, val created: Long, val edited: Long,
-                      val author: String = "", val sketches: List<SketchPack> = emptyList())
+                      val author: String = "", val sketches: List<SketchPack> = emptyList(),
+                      val canvasId: String = "")
 
 data class SharedBundle(val subject: String, val subjectDesc: String, val notes: List<SharedNote>)
 
@@ -119,6 +120,7 @@ object NoteShare {
         for (n in notes) {
             val o = JSONObject().put("uid", n.uid).put("title", n.title).put("body", n.body)
                 .put("classDate", n.classDate).put("created", n.created).put("edited", n.edited).put("author", n.author)
+            if (n.canvasId.isNotEmpty()) o.put("canvasId", n.canvasId)
             if (n.sketches.isNotEmpty()) {
                 val sk = JSONArray()
                 for (k in n.sketches) sk.put(JSONObject().put("id", k.id).put("png", k.png).put("ink", k.ink))
@@ -148,7 +150,7 @@ object NoteShare {
                 }
                 out.add(SharedNote(x.optString("uid"), x.optString("title"), NoteFormat.normalize(x.optString("body")),
                     x.optString("classDate").ifEmpty { NoteDates.key(created) }, created, edited,
-                    x.optString("author"), packs))
+                    x.optString("author"), packs, x.optString("canvasId")))
             }
             SharedBundle(o.optString("subject"), o.optString("subjectDesc"), out)
         } catch (e: Exception) { null }

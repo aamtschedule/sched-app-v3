@@ -216,7 +216,7 @@ class ScheduleWidget : AppWidgetProvider() {
 
         // ======== TASKS pane ========
         v.setViewVisibility(R.id.tasksEmpty, if (tasks.isEmpty()) View.VISIBLE else View.GONE)
-        v.setTextViewText(R.id.tasksEmpty, "No pending tasks or events")
+        v.setTextViewText(R.id.tasksEmpty, ScheduleRepo.tasksEmptyMessage(ctx))
         v.setViewVisibility(R.id.listTasks, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
         v.setViewVisibility(R.id.tasksHint, if (tasks.isEmpty()) View.GONE else View.VISIBLE)
         v.setTextViewText(R.id.tasksHint, "Tap a task to mark it done · scroll for more")

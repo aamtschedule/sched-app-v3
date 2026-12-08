@@ -24,7 +24,8 @@ class InkToolbar(
     private val hlColors: IntArray,
     private val extra: List<View> = emptyList(),
     startMode: InkView.Mode = InkView.Mode.VIEW,
-    private val onModeChanged: (() -> Unit)? = null
+    private val onModeChanged: (() -> Unit)? = null,
+    private val includeTextTool: Boolean = false
 ) {
     val view = LinearLayout(ctx)
     private val colorRow = LinearLayout(ctx)
@@ -65,6 +66,7 @@ class InkToolbar(
             toolViews[mode] = b
             tools.addView(b, LinearLayout.LayoutParams(dp(50), dp(50)).also { it.setMargins(dp(2), 0, dp(2), 0) })
         }
+        if (includeTextTool) tool(InkView.Mode.TEXT, R.drawable.ic_note, "Edit text")
         tool(InkView.Mode.VIEW, R.drawable.ic_move, "Move and zoom")
         tool(InkView.Mode.SELECT, R.drawable.ic_select, "Select and move an annotation")
         tool(InkView.Mode.PEN, R.drawable.ic_edit, "Pen")

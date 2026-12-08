@@ -425,7 +425,7 @@ class NotesActivity : Activity() {
         if (withSketches) for (id in sketchIds(n)) SketchStore.pack(this, id)?.let { packs.add(SketchPack(id, it.first, it.second)) }
         return SharedNote(uidOf(n), n.optString("title").ifBlank { titleOf(n) }, n.optString("body"),
             classDateOf(n), n.optLong("created", n.optLong("ts")), n.optLong("ts"),
-            n.optString("author").ifBlank { myName() }, packs)
+            n.optString("author").ifBlank { myName() }, packs, n.optString("canvasId"))
     }
 
     private fun send(text: String, subject: String) {
@@ -587,13 +587,17 @@ class NotesActivity : Activity() {
     }
 
     /** Writes the drawings that came with a shared note onto this phone; returns their (possibly new) ids. */
-    private fun unpackSketches(n: SharedNote): JSONArray {
+    private fun unpackSketches(n: SharedNote): Pair<JSONArray, String> {
         val ids = JSONArray()
+        var canvasId = ""
         for (k in n.sketches) {
             val id = if (SketchStore.exists(this, k.id)) newId() else k.id   // never share files between two notes
-            if (SketchStore.unpack(this, id, k.png, k.ink)) ids.put(id)
+            if (SketchStore.unpack(this, id, k.png, k.ink)) {
+                ids.put(id)
+                if (k.id == n.canvasId) canvasId = id
+            }
         }
-        return ids
+        return Pair(ids, canvasId)
     }
 
     private fun doAdd(s: Subj, notes: List<SharedNote>, replace: Boolean) {
@@ -604,7 +608,9 @@ class NotesActivity : Activity() {
                 if (n.author.isNotBlank()) ex.put("author", n.author).put("shared", true)
                 if (n.sketches.isNotEmpty()) {
                     for (old in sketchIds(ex)) SketchStore.delete(this, old)
-                    ex.put("sketches", unpackSketches(n))
+                    val unpacked = unpackSketches(n)
+                    ex.put("sketches", unpacked.first)
+                    if (unpacked.second.isNotEmpty()) ex.put("canvasId", unpacked.second) else ex.remove("canvasId")
                 }
             } else {
                 val o = newNoteObj(n.title, n.body, n.classDate)
@@ -612,7 +618,11 @@ class NotesActivity : Activity() {
                 if (n.uid.isNotEmpty() && ex == null) o.put("uid", n.uid)
                 o.put("shared", true)
                 if (n.author.isNotBlank()) o.put("author", n.author)
-                if (n.sketches.isNotEmpty()) o.put("sketches", unpackSketches(n))
+                if (n.sketches.isNotEmpty()) {
+                    val unpacked = unpackSketches(n)
+                    o.put("sketches", unpacked.first)
+                    if (unpacked.second.isNotEmpty()) o.put("canvasId", unpacked.second)
+                }
                 prepend(s.id, o)
             }
         }
@@ -1426,18 +1436,33 @@ class NotesActivity : Activity() {
                 else false
             }
         }
-        val wide = resources.configuration.screenWidthDp >= 600
-        val sketches = sketchStrip(n, s, wide)
-        if (sketches != null && wide) {
-            // tablet / landscape: the drawings sit at the side of the text
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            row.addView(body, lp(0, WRAP, 1f))
-            row.addView(sketches, lp(dp(200), WRAP, 0f, 16, 0, 0, 0))
-            box.addView(row)
+        val canvasId = n.optString("canvasId")
+        val canvasData = if (canvasId.isNotBlank() && SketchStore.exists(this, canvasId)) SketchStore.load(this, canvasId) else null
+        if (canvasData != null) {
+            // Read mode shows the same note page: typed content with its ink annotations layered over it.
+            body.minHeight = dp(600)
+            body.setPadding(dp(18), dp(16), dp(18), dp(18))
+            val page = FrameLayout(this)
+            page.background = rounded(CARD2, 10, STROKE)
+            page.addView(body, FrameLayout.LayoutParams(MATCH, WRAP))
+            val ink = InkView(this)
+            ink.setOverlay(canvasData.strokes)
+            ink.mode = InkView.Mode.TEXT
+            page.addView(ink, FrameLayout.LayoutParams(MATCH, MATCH))
+            box.addView(page, lp(MATCH, WRAP, 0f, 0, 0, 0, 14))
         } else {
-            if (sketches != null) box.addView(sketches, lp(MATCH, WRAP, 0f, 0, 0, 0, 14))
-            box.addView(body)
+            val wide = resources.configuration.screenWidthDp >= 600
+            val sketches = sketchStrip(n, s, wide)
+            if (sketches != null && wide) {
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.addView(body, lp(0, WRAP, 1f))
+                row.addView(sketches, lp(dp(200), WRAP, 0f, 16, 0, 0, 0))
+                box.addView(row)
+            } else {
+                if (sketches != null) box.addView(sketches, lp(MATCH, WRAP, 0f, 0, 0, 0, 14))
+                box.addView(body)
+            }
         }
         scroll.addView(box)
         col.addView(scroll, lp(MATCH, 0, 1f))
@@ -1594,17 +1619,17 @@ class NotesActivity : Activity() {
         val line = View(this)
         line.setBackgroundColor(STROKE)
         col.addView(line, lp(MATCH, 1, 0f, 18, 0, 18, 0))
-        sketchStrip(n, s, false)?.let { col.addView(it, lp(MATCH, WRAP, 0f, 18, 10, 18, 0)) }
-
         val body = EditText(this)
-        body.hint = "Write your notes here\u2026"
+        body.hint = "Write your notes here…"
         body.setHintTextColor(DIM)
         body.setTextColor(BODY)
         body.textSize = 16f
         body.setLineSpacing(dp(3).toFloat(), 1f)
         body.gravity = Gravity.TOP or Gravity.START
         body.setBackgroundColor(Color.TRANSPARENT)
-        body.setPadding(dp(18), dp(12), dp(18), dp(12))
+        body.setPadding(dp(18), dp(16), dp(18), dp(18))
+        body.minHeight = dp(600)
+        body.isVerticalScrollBarEnabled = false
         body.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         body.setText(n.optString("body"))
         bodyBox = body
@@ -1628,30 +1653,22 @@ class NotesActivity : Activity() {
             }
             false
         }
-        // The note is one working surface: text stays editable on the left and the
-        // drawing/annotation area is embedded beside it instead of opening SketchActivity.
-        val canvasId = n.optString("canvasId").ifBlank { sketchIds(n).firstOrNull() ?: ("note_" + n.optString("id")) }
+
+        // One page, one coordinate space: text is the base layer and ink is drawn directly over it.
+        val canvasId = n.optString("canvasId").ifBlank { "note_canvas_" + uidOf(n) }
         val savedCanvas = if (SketchStore.exists(this, canvasId)) SketchStore.load(this, canvasId) else null
         val ink = InkView(this)
-        ink.setPaper(SketchStore.W, SketchStore.H, SketchStore.DARK, savedCanvas?.strokes ?: emptyList())
-        ink.penColor = Color.WHITE
-        ink.hlColor = Color.parseColor("#FFE600")
+        ink.setOverlay(savedCanvas?.strokes ?: emptyList())
+        ink.mode = InkView.Mode.TEXT
         val canvasFrame = FrameLayout(this)
         canvasFrame.background = rounded(CARD2, 10, STROKE)
+        canvasFrame.addView(body, FrameLayout.LayoutParams(MATCH, WRAP))
         canvasFrame.addView(ink, FrameLayout.LayoutParams(MATCH, MATCH))
-        val canvasLabel = tv("DRAW", 9f, DIM, true)
-        canvasLabel.setPadding(dp(5), dp(3), dp(5), dp(3))
-        canvasLabel.background = rounded(BG, 5)
-        val labelLp = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END)
-        labelLp.setMargins(0, dp(4), dp(4), 0)
-        canvasFrame.addView(canvasLabel, labelLp)
-
-        val editorSurface = LinearLayout(this)
-        editorSurface.orientation = LinearLayout.HORIZONTAL
-        editorSurface.setPadding(dp(12), dp(8), dp(12), dp(8))
-        editorSurface.addView(body, lp(0, MATCH, 1f, 0, 0, 8, 0))
-        editorSurface.addView(canvasFrame, lp(dp(124), MATCH))
-        col.addView(editorSurface, lp(MATCH, 0, 1f))
+        val canvasScroll = ScrollView(this)
+        canvasScroll.isFillViewport = false
+        canvasScroll.isVerticalScrollBarEnabled = false
+        canvasScroll.addView(canvasFrame, ScrollView.LayoutParams(MATCH, WRAP))
+        col.addView(canvasScroll, lp(MATCH, 0, 1f, 18, 8, 18, 0))
 
         val inkTools = InkToolbar(this, ink, s.color,
             intArrayOf(Color.WHITE, Color.parseColor("#111111"), Color.parseColor("#FF5C5C"),
@@ -1662,16 +1679,26 @@ class NotesActivity : Activity() {
                 icon(R.drawable.ic_scale_up, MUTED, 20, 8, "Enlarge selected drawing") { ink.resizeSelected(1.15f) },
                 icon(R.drawable.ic_scale_down, MUTED, 20, 8, "Shrink selected drawing") { ink.resizeSelected(0.87f) },
                 icon(R.drawable.ic_rotate, MUTED, 20, 8, "Rotate selected drawing") { ink.rotateSelected(15f) }
-            ), InkView.Mode.VIEW)
+            ), InkView.Mode.TEXT,
+            onModeChanged = {
+                if (ink.mode == InkView.Mode.TEXT) {
+                    body.requestFocus()
+                    (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                        .showSoftInput(body, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }, includeTextTool = true)
         ink.onChange = {
             inkTools.refresh()
-            if (SketchStore.save(this, canvasId, ink.strokes, false)) {
+            if (SketchStore.save(this, canvasId, ink.strokes, false,
+                    ink.pageWidth.toInt().coerceAtLeast(1), ink.pageHeight.toInt().coerceAtLeast(1))) {
                 n.put("canvasId", canvasId)
                 addSketchId(n, canvasId)
                 n.put("ts", System.currentTimeMillis())
                 markDirty()
             }
         }
+        n.put("canvasId", canvasId)
+        addSketchId(n, canvasId)
         col.addView(inkTools.view, lp(MATCH, WRAP))
 
         val tools = LinearLayout(this)

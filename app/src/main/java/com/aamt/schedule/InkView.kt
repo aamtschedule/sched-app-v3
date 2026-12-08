@@ -107,7 +107,7 @@ object Ink {
  * One finger draws when a drawing tool is selected; two fingers always zoom and pan.
  */
 class InkView(ctx: Context) : View(ctx) {
-    enum class Mode { VIEW, SELECT, PEN, HIGHLIGHT, ERASER }
+    enum class Mode { TEXT, VIEW, SELECT, PEN, HIGHLIGHT, ERASER }
 
     var mode = Mode.VIEW
     var penColor = Color.parseColor("#FF3B30")
@@ -125,6 +125,8 @@ class InkView(ctx: Context) : View(ctx) {
     private val redoStack = ArrayList<Act>()
     private var page: Bitmap? = null
     private var paper = Color.WHITE
+    var overlayOnly: Boolean = false
+        private set
     private var cw = 1000f
     private var ch = 1400f
     private val m = Matrix()
@@ -163,17 +165,29 @@ class InkView(ctx: Context) : View(ctx) {
 
     /** Show a bitmap page. Strokes are the drawings that belong to it. */
     fun setPage(bmp: Bitmap, list: List<Stroke>) {
+        overlayOnly = false
         page = bmp
         paper = Color.WHITE
         cw = bmp.width.toFloat(); ch = bmp.height.toFloat()
         load(list)
     }
 
-    /** Show blank paper of a fixed size (for sketches). */
+    /** Show blank paper of a fixed size (for standalone sketches). */
     fun setPaper(w: Int, h: Int, color: Int, list: List<Stroke>) {
+        overlayOnly = false
         page = null
         paper = color
         cw = w.toFloat(); ch = h.toFloat()
+        load(list)
+    }
+
+    /** Transparent drawing layer that shares the exact bounds of the note text beneath it. */
+    fun setOverlay(list: List<Stroke>) {
+        overlayOnly = true
+        page = null
+        paper = Color.TRANSPARENT
+        cw = 1200f
+        ch = 2000f
         load(list)
     }
 
@@ -281,6 +295,10 @@ class InkView(ctx: Context) : View(ctx) {
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)
+        if (overlayOnly && w > 0 && h > 0) {
+            cw = w.toFloat()
+            ch = h.toFloat()
+        }
         fitToView()
     }
 
@@ -301,10 +319,12 @@ class InkView(ctx: Context) : View(ctx) {
         canvas.save()
         canvas.concat(m)
         val r = RectF(0f, 0f, cw, ch)
-        paint.style = Paint.Style.FILL
-        paint.color = paper
-        canvas.drawRect(r, paint)
-        page?.let { canvas.drawBitmap(it, null, r, bgPaint) }
+        if (!overlayOnly) {
+            paint.style = Paint.Style.FILL
+            paint.color = paper
+            canvas.drawRect(r, paint)
+            page?.let { canvas.drawBitmap(it, null, r, bgPaint) }
+        }
         canvas.clipRect(r)
         Ink.drawStrokes(canvas, strokes, cw, ch, paint)
         cur?.let { Ink.drawStrokes(canvas, listOf(it), cw, ch, paint) }
@@ -333,6 +353,8 @@ class InkView(ctx: Context) : View(ctx) {
     private fun drawing() = mode == Mode.PEN || mode == Mode.HIGHLIGHT
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        // In text mode this layer is transparent to touch, allowing the EditText/TextView below it to work.
+        if (mode == Mode.TEXT) return false
         scaler.onTouchEvent(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
