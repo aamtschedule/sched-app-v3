@@ -82,6 +82,9 @@ class ScheduleWideWidget : AppWidgetProvider() {
             }
             v.setViewVisibility(R.id.wProgress, View.GONE)
             v.setTextViewText(R.id.wThen, "")
+            val doneTasks = HashSet<String>(prefs.getStringSet("done", emptySet<String>()) ?: emptySet<String>())
+            val nextTask = try { ScheduleRepo.tasks(ctx, sem, now, doneTasks).firstOrNull { !it.isEvent } } catch (_: Exception) { null }
+            val taskLine = nextTask?.let { "TASK  ${it.title} · ${it.chip}" } ?: ""
             when {
                 t.closure != null -> right("NO CLASSES", grey, "Suspended", t.closure, "", null)
                 current != null -> {
@@ -94,14 +97,19 @@ class ScheduleWideWidget : AppWidgetProvider() {
                     v.setProgressBar(R.id.wProgress, 100, pct, false)
                     if (Build.VERSION.SDK_INT >= 31)
                         v.setColorStateList(R.id.wProgress, "setProgressTintList", ColorStateList.valueOf(current.color))
-                    if (next != null) v.setTextViewText(R.id.wThen, "THEN  ${next.id} · ${fmt12(next.start)}")
+                    val classLine = if (next != null) "THEN  ${next.id} · ${fmt12(next.start)}" else ""
+                    v.setTextViewText(R.id.wThen, listOf(classLine, taskLine).filter { it.isNotBlank() }.joinToString("\n"))
                 }
                 next != null -> right("NEXT  ·  STARTS IN", next.color, next.id,
                     next.desc + (if (next.prof.isNotEmpty()) " · " + next.prof else ""),
                     listOf(next.room, fmt12(next.start) + " – " + fmt12(next.end)).filter { it.isNotEmpty() }.joinToString(" · "),
                     TimeFmt.atMinute(now, next.start))
-                else -> right("TODAY", grey, if (t.classes.isEmpty()) "No classes" else "All done", "", "", null)
+                else -> {
+                    right("TODAY", grey, if (t.classes.isEmpty()) "No classes" else "All done", "", "", null)
+                    v.setTextViewText(R.id.wThen, taskLine)
+                }
             }
+            if (t.closure != null || (current == null && next != null)) v.setTextViewText(R.id.wThen, taskLine)
             v.setOnClickPendingIntent(R.id.wCode, PendingIntent.getActivity(ctx, 81,
                 Intent(ctx, NotesActivity::class.java).putExtra("subject", (current ?: next)?.id ?: "")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags))

@@ -59,7 +59,12 @@ class ScheduleHorizontalWidget : AppWidgetProvider() {
                 if (android.os.Build.VERSION.SDK_INT >= 24) v.setChronometerCountDown(R.id.hCountdown, true)
                 v.setViewVisibility(R.id.hCountdown, android.view.View.VISIBLE)
             }
-            val nextText = next?.let { "UP NEXT  ${it.id} · ${String.format(Locale.US, "%02d:%02d:%02d", it.start / 60, it.start % 60, 0)}" } ?: ""
+            val nextText = next?.let { "UP NEXT  ${it.id} · ${String.format(Locale.US, "%02d:%02d", it.start / 60, it.start % 60)}" } ?: ""
+            val done = HashSet<String>(ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+                .getStringSet("done", emptySet<String>()) ?: emptySet<String>())
+            val task = try { ScheduleRepo.tasks(ctx, sem, now, done).firstOrNull { !it.isEvent } } catch (_: Exception) { null }
+            val taskText = task?.let { "TASK  ${it.title} · ${it.chip}" } ?: ""
+            val combinedNext = listOf(nextText, taskText).filter { it.isNotBlank() }.joinToString("\n")
             when {
                 today.closure != null -> {
                     v.setTextViewText(R.id.hStatus, "NO CLASSES")
@@ -67,24 +72,24 @@ class ScheduleHorizontalWidget : AppWidgetProvider() {
                     v.setTextViewText(R.id.hDesc, today.closure)
                     v.setViewVisibility(R.id.hCountdown, android.view.View.GONE)
                     v.setTextViewText(R.id.hMeta, "Enjoy the day")
-                    v.setTextViewText(R.id.hNext, "")
+                    v.setTextViewText(R.id.hNext, taskText)
                 }
                 current != null -> {
                     val target = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, current.end / 60); set(Calendar.MINUTE, current.end % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
                     clock("CURRENT CLASS · TIME LEFT", current.id, current.desc, target, current.color,
-                        "Ends ${String.format(Locale.US, "%02d:%02d:%02d", current.end / 60, current.end % 60, 0)}", nextText)
+                        "Ends ${String.format(Locale.US, "%02d:%02d:%02d", current.end / 60, current.end % 60, 0)}", combinedNext)
                 }
                 next != null -> {
                     val target = (now.clone() as Calendar).apply { set(Calendar.HOUR_OF_DAY, next.start / 60); set(Calendar.MINUTE, next.start % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
                     clock("UPCOMING CLASS · STARTS IN", next.id, next.desc, target, next.color,
-                        "Starts ${String.format(Locale.US, "%02d:%02d:%02d", next.start / 60, next.start % 60, 0)}", "Duration ${next.end-next.start} min")
+                        "Starts ${String.format(Locale.US, "%02d:%02d:%02d", next.start / 60, next.start % 60, 0)}", combinedNext)
                 }
                 else -> {
                     v.setTextViewText(R.id.hStatus, "TODAY")
                     v.setTextViewText(R.id.hCode, if (today.classes.isEmpty()) "No classes" else "All classes done")
                     v.setTextViewText(R.id.hDesc, "Nothing else scheduled today")
                     v.setTextViewText(R.id.hMeta, "")
-                    v.setTextViewText(R.id.hNext, "")
+                    v.setTextViewText(R.id.hNext, taskText)
                     v.setViewVisibility(R.id.hCountdown, android.view.View.GONE)
                 }
             }

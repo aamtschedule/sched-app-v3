@@ -50,6 +50,9 @@ class ViewerActivity : Activity() {
     private lateinit var pageView: TextView
     private lateinit var busy: ProgressBar
     private lateinit var holder: FrameLayout
+    private val chromeViews = ArrayList<View>()
+    private lateinit var fullscreenButton: ImageView
+    private var fullscreen = false
 
     private var subject = ""
     private var mods: List<ModulesStore.Module> = emptyList()
@@ -120,6 +123,7 @@ class ViewerActivity : Activity() {
         bar.addView(iconBtn(R.drawable.ic_share, "Share this page with marks") { sharePage() })
         bar.addView(iconBtn(R.drawable.ic_more, "Open in another app") { openExternal() })
         col.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
+        chromeViews.add(bar)
 
         ink = InkView(this)
         val frame = FrameLayout(this)
@@ -149,7 +153,7 @@ class ViewerActivity : Activity() {
         } else {
             pageView = TextView(this)
         }
-        if (nav.childCount > 0) col.addView(nav, LinearLayout.LayoutParams(MATCH, WRAP))
+        if (nav.childCount > 0) { col.addView(nav, LinearLayout.LayoutParams(MATCH, WRAP)); chromeViews.add(nav) }
 
         val fit = iconBtn(R.drawable.ic_search, "Reset zoom") { ink.resetZoom() }
         fit.setColorFilter(MUTED)
@@ -161,8 +165,30 @@ class ViewerActivity : Activity() {
             listOf(fit))
         ink.onChange = { toolbar.refresh(); scheduleSave() }
         col.addView(toolbar.view, LinearLayout.LayoutParams(MATCH, WRAP))
+        chromeViews.add(toolbar.view)
         holder.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // Kept above the page even in immersive mode, so the user always has an exit control.
+        fullscreenButton = iconBtn(R.drawable.ic_fullscreen, "Enter fullscreen")
+        fullscreenButton.setBackgroundColor(Color.parseColor("#990B1630"))
+        val fullLp = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END)
+        fullLp.setMargins(0, dp(8), dp(8), 0)
+        holder.addView(fullscreenButton, fullLp)
+        fullscreenButton.setOnClickListener { setFullscreen(!fullscreen) }
         setContentView(holder)
+    }
+
+
+    private fun setFullscreen(enabled: Boolean) {
+        fullscreen = enabled
+        chromeViews.forEach { it.visibility = if (enabled) View.GONE else View.VISIBLE }
+        fullscreenButton.setImageResource(if (enabled) R.drawable.ic_exit_fullscreen else R.drawable.ic_fullscreen)
+        fullscreenButton.contentDescription = if (enabled) "Exit fullscreen" else "Enter fullscreen"
+        window.decorView.systemUiVisibility = if (enabled) (
+            View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        ) else View.SYSTEM_UI_FLAG_LAYOUT_STABLE
     }
 
     // ---------------------------------------------------------------- loading pages

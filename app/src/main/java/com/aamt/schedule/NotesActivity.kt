@@ -1397,7 +1397,7 @@ class NotesActivity : Activity() {
         val pr = NoteFormat.progress(n.optString("body"))
         if (pr.second > 0) chips.addView(metaChip(R.drawable.ic_check, "${pr.first}/${pr.second} done", if (pr.first == pr.second) s.color else DIM), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
         if (isShared(n)) chips.addView(metaChip(R.drawable.ic_person, "From " + n.optString("author").ifBlank { "a classmate" }, s.color), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
-        chips.addView(metaChip(R.drawable.ic_brush, "Add sketch", s.color) { openSketch("", s) }, lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+        chips.addView(metaChip(R.drawable.ic_brush, "Draw / annotate", s.color) { editing = true; showNote() }, lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
         val sc = android.widget.HorizontalScrollView(this)
         sc.isHorizontalScrollBarEnabled = false
         sc.addView(chips)
@@ -1467,7 +1467,7 @@ class NotesActivity : Activity() {
             val key = "sk:" + id + SketchStore.png(this, id).lastModified()
             val bmp = thumbs.get(key) ?: SketchStore.thumb(this, id, dp(tw)).also { if (it != null) thumbs.put(key, it) }
             if (bmp != null) iv.setImageBitmap(bmp)
-            iv.setOnClickListener { openSketch(id, s) }
+            iv.setOnClickListener { editing = true; showNote() }
             ripple(iv)
             box.addView(iv, lp(dp(tw), dp(th), 0f, 0, 0, if (vertical) 0 else 8, if (vertical) 8 else 0))
         }
@@ -1628,7 +1628,51 @@ class NotesActivity : Activity() {
             }
             false
         }
-        col.addView(body, lp(MATCH, 0, 1f))
+        // The note is one working surface: text stays editable on the left and the
+        // drawing/annotation area is embedded beside it instead of opening SketchActivity.
+        val canvasId = n.optString("canvasId").ifBlank { sketchIds(n).firstOrNull() ?: ("note_" + n.optString("id")) }
+        val savedCanvas = if (SketchStore.exists(this, canvasId)) SketchStore.load(this, canvasId) else null
+        val ink = InkView(this)
+        ink.setPaper(SketchStore.W, SketchStore.H, SketchStore.DARK, savedCanvas?.strokes ?: emptyList())
+        ink.penColor = Color.WHITE
+        ink.hlColor = Color.parseColor("#FFE600")
+        val canvasFrame = FrameLayout(this)
+        canvasFrame.background = rounded(CARD2, 10, STROKE)
+        canvasFrame.addView(ink, FrameLayout.LayoutParams(MATCH, MATCH))
+        val canvasLabel = tv("DRAW", 9f, DIM, true)
+        canvasLabel.setPadding(dp(5), dp(3), dp(5), dp(3))
+        canvasLabel.background = rounded(BG, 5)
+        val labelLp = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END)
+        labelLp.setMargins(0, dp(4), dp(4), 0)
+        canvasFrame.addView(canvasLabel, labelLp)
+
+        val editorSurface = LinearLayout(this)
+        editorSurface.orientation = LinearLayout.HORIZONTAL
+        editorSurface.setPadding(dp(12), dp(8), dp(12), dp(8))
+        editorSurface.addView(body, lp(0, MATCH, 1f, 0, 0, 8, 0))
+        editorSurface.addView(canvasFrame, lp(dp(124), MATCH))
+        col.addView(editorSurface, lp(MATCH, 0, 1f))
+
+        val inkTools = InkToolbar(this, ink, s.color,
+            intArrayOf(Color.WHITE, Color.parseColor("#111111"), Color.parseColor("#FF5C5C"),
+                Color.parseColor("#FF9F43"), Color.parseColor("#3DDC97"), Color.parseColor("#5B8CFF")),
+            intArrayOf(Color.parseColor("#FFE600"), Color.parseColor("#7CFF6B"),
+                Color.parseColor("#FF7ADF"), Color.parseColor("#5CE1FF")),
+            listOf(
+                icon(R.drawable.ic_scale_up, MUTED, 20, 8, "Enlarge selected drawing") { ink.resizeSelected(1.15f) },
+                icon(R.drawable.ic_scale_down, MUTED, 20, 8, "Shrink selected drawing") { ink.resizeSelected(0.87f) },
+                icon(R.drawable.ic_rotate, MUTED, 20, 8, "Rotate selected drawing") { ink.rotateSelected(15f) }
+            ), InkView.Mode.VIEW)
+        ink.onChange = {
+            inkTools.refresh()
+            if (SketchStore.save(this, canvasId, ink.strokes, false)) {
+                n.put("canvasId", canvasId)
+                addSketchId(n, canvasId)
+                n.put("ts", System.currentTimeMillis())
+                markDirty()
+            }
+        }
+        col.addView(inkTools.view, lp(MATCH, WRAP))
 
         val tools = LinearLayout(this)
         tools.orientation = LinearLayout.HORIZONTAL
@@ -1638,8 +1682,7 @@ class NotesActivity : Activity() {
         tools.addView(icon(R.drawable.ic_checklist, MUTED, 22, 10, "Checklist") { togglePrefix(NoteFormat.OFF) })
         tools.addView(icon(R.drawable.ic_bullet, MUTED, 22, 10, "Bullet list") { togglePrefix("\u2022 ") })
         tools.addView(icon(R.drawable.ic_heading, MUTED, 22, 10, "Heading") { cycleHeading() })
-        tools.addView(icon(R.drawable.ic_highlight, MUTED, 22, 10, "Highlight selected text") { toggleHighlight() })
-        tools.addView(icon(R.drawable.ic_brush, MUTED, 22, 10, "Draw a sketch") { openSketch("", s) })
+        tools.addView(icon(R.drawable.ic_highlight, MUTED, 22, 10, "Text highlight formatting") { toggleHighlight() })
         val cnt = tv("", 11f, DIM)
         cnt.gravity = Gravity.END
         counter = cnt

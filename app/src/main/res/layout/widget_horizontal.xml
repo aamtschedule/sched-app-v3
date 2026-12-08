@@ -27,6 +27,6 @@
         <TextView android:id="@+id/hMeta" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:textColor="#9FB0CF" android:textSize="10sp" android:maxLines="2" android:layout_marginTop="4dp" />
         <TextView android:id="@+id/hNext" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:textColor="#9FB0CF" android:textSize="10sp" android:maxLines="2" android:layout_marginTop="7dp" />
+            android:textColor="#9FB0CF" android:textSize="10sp" android:maxLines="3" android:layout_marginTop="7dp" />
     </LinearLayout>
 </LinearLayout>

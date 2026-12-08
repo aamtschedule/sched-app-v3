@@ -83,6 +83,14 @@ class ScheduleSmallWidget : AppWidgetProvider() {
                     next.color, TimeFmt.atMinute(now, next.start), "NEXT · IN %s")
                 else -> show("TODAY", if (t.classes.isEmpty()) "No classes" else "All done", "", "", grey)
             }
+            val done = HashSet<String>(ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+                .getStringSet("done", emptySet<String>()) ?: emptySet<String>())
+            val task = try { ScheduleRepo.tasks(ctx, sem, now, done).firstOrNull { !it.isEvent } } catch (_: Exception) { null }
+            val classLine = if (current != null && next != null) "THEN  ${next.id} · ${fmt12(next.start)}" else ""
+            val taskLine = task?.let { "TASK  ${it.title} · ${it.chip}" } ?: ""
+            val lines = listOf(classLine, taskLine).filter { it.isNotBlank() }
+            v.setViewVisibility(R.id.sNext, if (lines.isEmpty()) View.GONE else View.VISIBLE)
+            v.setTextViewText(R.id.sNext, lines.joinToString("\n"))
             v.setOnClickPendingIntent(R.id.sRoot, PendingIntent.getActivity(ctx, 70,
                 Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             mgr.updateAppWidget(ids, v)

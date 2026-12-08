@@ -461,9 +461,9 @@ object ScheduleRepo {
         for (i in 0 until events.length()) {
             val e = events.getJSONObject(i)
             try {
-                val sid = e.s("subjectId")
+                val sid = firstNonEmpty(e.s("subjectId"), e.s("courseId"))
                 if (sid.isNotEmpty() && otherIds.contains(sid)) continue
-                val type = e.s("type")
+                val type = e.s("type").trim().lowercase(Locale.US)
                 val id = e.s("id")
                 val name = firstNonEmpty(e.s("name"), "Untitled")
                 val col = if (sid.isNotEmpty()) colorOf(sid) else Color.parseColor("#f0a500")
@@ -472,7 +472,7 @@ object ScheduleRepo {
                     else -> if (type.isEmpty()) "Task" else type.replaceFirstChar { it.uppercase() }
                 }
                 if (type == "event") {
-                    val d = e.s("eventDate")
+                    val d = firstNonEmpty(e.s("eventDate"), e.s("date"))
                     if (d.isEmpty()) continue
                     val n = dayNum(d) - today
                     if (n < 0) continue
@@ -480,7 +480,7 @@ object ScheduleRepo {
                     evs.add(Pair(n, TaskItem(id, name, sub, if (n == 0L) "Today" else "${n}d",
                         Color.parseColor("#4cc38a"), col, true)))
                 } else {
-                    val d = e.s("deadline")
+                    val d = firstNonEmpty(e.s("deadline"), e.s("dueDate"), e.s("date"))
                     if (d.isEmpty() || done.contains(id)) continue
                     val n = dayNum(d) - today
                     val chip = when { n < 0 -> "Overdue"; n == 0L -> "Today"; n == 1L -> "Tomorrow"; else -> "${n}d" }

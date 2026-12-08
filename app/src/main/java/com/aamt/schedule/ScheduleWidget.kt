@@ -148,7 +148,7 @@ class ScheduleWidget : AppWidgetProvider() {
         val done = HashSet<String>(prefs.getStringSet("done", emptySet<String>()) ?: emptySet<String>())
         val tasks = try { ScheduleRepo.tasks(ctx, sem, now, done) } catch (e: Exception) { emptyList() }
         val exams = try { ScheduleRepo.exams(ctx, sem, now) } catch (e: Exception) { emptyList() }
-        val pending = tasks.count { !it.isEvent }
+        val pending = tasks.size
 
         // ---- tab bar ----
         val tabIds = intArrayOf(R.id.tabToday, R.id.tabTasks, R.id.tabExams, R.id.tabCal)

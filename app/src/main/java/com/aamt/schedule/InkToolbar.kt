@@ -30,6 +30,7 @@ class InkToolbar(
     private val colorScroll = HorizontalScrollView(ctx)
     private val toolViews = HashMap<InkView.Mode, ImageView>()
     private lateinit var undoBtn: ImageView
+    private lateinit var redoBtn: ImageView
     private val penSizes = floatArrayOf(0.002f, 0.0035f, 0.007f)
     private val hlSizes = floatArrayOf(0.014f, 0.022f, 0.036f)
     private var penIdx = 1
@@ -64,6 +65,7 @@ class InkToolbar(
             tools.addView(b, LinearLayout.LayoutParams(dp(50), dp(50)).also { it.setMargins(dp(2), 0, dp(2), 0) })
         }
         tool(InkView.Mode.VIEW, R.drawable.ic_move, "Move and zoom")
+        tool(InkView.Mode.SELECT, R.drawable.ic_select, "Select and move an annotation")
         tool(InkView.Mode.PEN, R.drawable.ic_edit, "Pen")
         tool(InkView.Mode.HIGHLIGHT, R.drawable.ic_highlight, "Highlighter")
         tool(InkView.Mode.ERASER, R.drawable.ic_eraser, "Eraser")
@@ -75,8 +77,17 @@ class InkToolbar(
         undoBtn.contentDescription = "Undo"
         undoBtn.setPadding(dp(12), dp(12), dp(12), dp(12))
         undoBtn.setOnClickListener { ink.undo(); refresh() }
-        tools.addView(undoBtn, LinearLayout.LayoutParams(dp(50), dp(50)))
-        view.addView(tools)
+        tools.addView(undoBtn, LinearLayout.LayoutParams(dp(46), dp(50)))
+        redoBtn = ImageView(ctx)
+        redoBtn.setImageResource(R.drawable.ic_redo)
+        redoBtn.contentDescription = "Redo"
+        redoBtn.setPadding(dp(12), dp(12), dp(12), dp(12))
+        redoBtn.setOnClickListener { ink.redo(); refresh() }
+        tools.addView(redoBtn, LinearLayout.LayoutParams(dp(46), dp(50)))
+        val toolScroll = HorizontalScrollView(ctx)
+        toolScroll.isHorizontalScrollBarEnabled = false
+        toolScroll.addView(tools, HorizontalScrollView.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        view.addView(toolScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         ink.mode = startMode
         applySizes()
@@ -110,6 +121,7 @@ class InkToolbar(
             b.background = g
         }
         undoBtn.alpha = if (ink.canUndo()) 1f else 0.35f
+        redoBtn.alpha = if (ink.canRedo()) 1f else 0.35f
     }
 
     private fun buildColors() {

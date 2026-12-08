@@ -107,7 +107,7 @@ object Ink {
  * One finger draws when a drawing tool is selected; two fingers always zoom and pan.
  */
 class InkView(ctx: Context) : View(ctx) {
-    enum class Mode { VIEW, PEN, HIGHLIGHT, ERASER }
+    enum class Mode { VIEW, SELECT, PEN, HIGHLIGHT, ERASER }
 
     var mode = Mode.VIEW
     var penColor = Color.parseColor("#FF3B30")
@@ -122,6 +122,7 @@ class InkView(ctx: Context) : View(ctx) {
     private class Act(val added: Stroke?, val removed: List<Pair<Int, Stroke>>)
 
     private val undoStack = ArrayList<Act>()
+    private val redoStack = ArrayList<Act>()
     private var page: Bitmap? = null
     private var paper = Color.WHITE
     private var cw = 1000f
@@ -135,6 +136,13 @@ class InkView(ctx: Context) : View(ctx) {
     private val vals = FloatArray(9)
 
     private var cur: Stroke? = null
+    private var selectedStroke: Stroke? = null
+    private var movingSelection = false
+    private var selectionOld: Stroke? = null
+    private var selectionIndex = -1
+    private var selectionLastX = 0f
+    private var selectionLastY = 0f
+    private var selectionMoved = false
     private var erasing = false
     private var erased = ArrayList<Pair<Int, Stroke>>()
     private var lastCx = 0f
@@ -175,7 +183,9 @@ class InkView(ctx: Context) : View(ctx) {
         strokes = ArrayList(list)
         for (s in strokes) s.path = null
         undoStack.clear()
+        redoStack.clear()
         cur = null
+        selectedStroke = null
         fitToView()
         invalidate()
     }
@@ -186,19 +196,72 @@ class InkView(ctx: Context) : View(ctx) {
     val paperColor get() = paper
 
     fun canUndo() = undoStack.isNotEmpty()
+    fun canRedo() = redoStack.isNotEmpty()
+    fun hasSelection() = selectedStroke != null
+
+    private fun copyStroke(s: Stroke): Stroke = Stroke(s.color, s.width, s.hl, ArrayList(s.pts))
+
+    fun resizeSelected(factor: Float) = transformSelected(factor, 0f)
+    fun rotateSelected(degrees: Float) = transformSelected(1f, degrees)
+
+    private fun transformSelected(factor: Float, degrees: Float) {
+        val old = selectedStroke ?: return
+        val index = strokes.indexOf(old)
+        if (index < 0) return
+        val before = copyStroke(old)
+        val after = copyStroke(old)
+        var cx = 0f; var cy = 0f
+        val count = after.pts.size / 2
+        for (i in 0 until count) { cx += after.pts[i * 2]; cy += after.pts[i * 2 + 1] }
+        if (count == 0) return
+        cx /= count; cy /= count
+        val rad = Math.toRadians(degrees.toDouble())
+        val cs = kotlin.math.cos(rad).toFloat(); val sn = kotlin.math.sin(rad).toFloat()
+        for (i in 0 until count) {
+            val x = (after.pts[i * 2] - cx) * factor
+            val y = (after.pts[i * 2 + 1] - cy) * factor
+            after.pts[i * 2] = (cx + x * cs - y * sn).coerceIn(0f, 1f)
+            after.pts[i * 2 + 1] = (cy + x * sn + y * cs).coerceIn(0f, 1f)
+        }
+        after.path = null
+        strokes[index] = after
+        selectedStroke = after
+        record(Act(after, listOf(Pair(index, before))))
+        invalidate(); onChange?.invoke()
+    }
 
     fun undo() {
         if (undoStack.isEmpty()) return
         val a = undoStack.removeAt(undoStack.size - 1)
         if (a.added != null) strokes.remove(a.added)
-        else for ((i, s) in a.removed.sortedBy { it.first }) strokes.add(i.coerceAtMost(strokes.size), s)
+        for ((i, stroke) in a.removed.sortedBy { it.first }) strokes.add(i.coerceAtMost(strokes.size), stroke)
+        if (selectedStroke === a.added) selectedStroke = a.removed.firstOrNull()?.second
+        redoStack.add(a)
         invalidate()
         onChange?.invoke()
     }
 
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val a = redoStack.removeAt(redoStack.size - 1)
+        if (a.removed.isNotEmpty()) {
+            val removed = a.removed.map { it.second }.toSet()
+            strokes.removeAll { it in removed }
+        }
+        if (a.added != null) { strokes.add(a.added); selectedStroke = a.added }
+        undoStack.add(a)
+        invalidate()
+        onChange?.invoke()
+    }
+
+    private fun record(action: Act) {
+        undoStack.add(action)
+        redoStack.clear()
+    }
+
     fun clearAll() {
         if (strokes.isEmpty()) return
-        undoStack.add(Act(null, strokes.mapIndexed { i, s -> Pair(i, s) }))
+        record(Act(null, strokes.mapIndexed { i, s -> Pair(i, s) }))
         strokes.clear()
         invalidate()
         onChange?.invoke()
@@ -245,6 +308,18 @@ class InkView(ctx: Context) : View(ctx) {
         canvas.clipRect(r)
         Ink.drawStrokes(canvas, strokes, cw, ch, paint)
         cur?.let { Ink.drawStrokes(canvas, listOf(it), cw, ch, paint) }
+        selectedStroke?.let { selected ->
+            val bounds = RectF()
+            Ink.pathOf(selected, cw, ch).computeBounds(bounds, true)
+            val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#5B8CFF"); style = Paint.Style.STROKE
+                strokeWidth = 2f / max(scale(), 0.01f)
+                pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 5f), 0f)
+            }
+            canvas.drawRect(bounds, outline)
+            val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
+            canvas.drawCircle(bounds.right, bounds.bottom, 7f / max(scale(), 0.01f), handle)
+        }
         canvas.restore()
     }
 
@@ -264,7 +339,18 @@ class InkView(ctx: Context) : View(ctx) {
                 lastCount = 1; lastCx = e.x; lastCy = e.y
                 parent?.requestDisallowInterceptTouchEvent(true)
                 if (drawing()) beginStroke(e.x, e.y)
-                else if (mode == Mode.ERASER) { erasing = true; erased = ArrayList(); eraseAt(e.x, e.y) }
+                else if (mode == Mode.SELECT) {
+                    val p = toPage(e.x, e.y)
+                    val radius = 28f / max(scale(), 0.01f)
+                    val hit = selectedStroke?.takeIf { hits(it, p[0], p[1], radius) }
+                        ?: strokes.asReversed().firstOrNull { hits(it, p[0], p[1], radius) }
+                    selectedStroke = hit
+                    selectionIndex = hit?.let { strokes.indexOf(it) } ?: -1
+                    movingSelection = hit != null && selectedStroke === hit && hits(hit, p[0], p[1], radius)
+                    selectionOld = if (movingSelection) copyStroke(hit!!) else null
+                    selectionLastX = p[0]; selectionLastY = p[1]; selectionMoved = false
+                    invalidate()
+                } else if (mode == Mode.ERASER) { erasing = true; erased = ArrayList(); eraseAt(e.x, e.y) }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 cancelStroke()
@@ -272,7 +358,20 @@ class InkView(ctx: Context) : View(ctx) {
             }
             MotionEvent.ACTION_POINTER_UP -> lastCount = -1
             MotionEvent.ACTION_MOVE -> {
-                if (e.pointerCount > 1 || mode == Mode.VIEW) {
+                if (mode == Mode.SELECT && e.pointerCount == 1 && movingSelection && selectedStroke != null) {
+                    val p = toPage(e.x, e.y)
+                    val dx = (p[0] - selectionLastX) / cw
+                    val dy = (p[1] - selectionLastY) / ch
+                    val selected = selectedStroke!!
+                    for (i in selected.pts.indices step 2) {
+                        selected.pts[i] = (selected.pts[i] + dx).coerceIn(0f, 1f)
+                        selected.pts[i + 1] = (selected.pts[i + 1] + dy).coerceIn(0f, 1f)
+                    }
+                    selected.path = null
+                    selectionLastX = p[0]; selectionLastY = p[1]
+                    selectionMoved = true
+                    invalidate()
+                } else if (e.pointerCount > 1 || mode == Mode.VIEW) {
                     var cx = 0f; var cy = 0f
                     for (i in 0 until e.pointerCount) { cx += e.getX(i); cy += e.getY(i) }
                     cx /= e.pointerCount; cy /= e.pointerCount
@@ -290,14 +389,26 @@ class InkView(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_UP -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 finishStroke()
+                if (mode == Mode.SELECT && movingSelection) {
+                    val old = selectionOld
+                    val current = selectedStroke
+                    if (selectionMoved && old != null && current != null && selectionIndex >= 0) {
+                        val replacement = copyStroke(current)
+                        strokes[selectionIndex] = replacement
+                        selectedStroke = replacement
+                        record(Act(replacement, listOf(Pair(selectionIndex, old))))
+                        onChange?.invoke()
+                    }
+                    movingSelection = false; selectionOld = null; selectionIndex = -1
+                }
                 if (erasing) {
                     erasing = false
-                    if (erased.isNotEmpty()) { undoStack.add(Act(null, erased)); onChange?.invoke() }
+                    if (erased.isNotEmpty()) { record(Act(null, erased)); onChange?.invoke() }
                     erased = ArrayList()
                 }
                 lastCount = -1
             }
-            MotionEvent.ACTION_CANCEL -> { cancelStroke(); erasing = false; lastCount = -1 }
+            MotionEvent.ACTION_CANCEL -> { cancelStroke(); erasing = false; movingSelection = false; selectionOld = null; lastCount = -1 }
         }
         return true
     }
@@ -330,7 +441,7 @@ class InkView(ctx: Context) : View(ctx) {
         cur = null
         if (s.pts.size >= 2) {
             strokes.add(s)
-            undoStack.add(Act(s, emptyList()))
+            record(Act(s, emptyList()))
             onChange?.invoke()
         }
         invalidate()
