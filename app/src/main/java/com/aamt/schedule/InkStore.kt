@@ -10,7 +10,7 @@ import java.io.File
 
 /**
  * Highlights and pen marks drawn on PDF pages / pictures.
- * One file (annots.json): { "<moduleId>#<page>": [strokes...] }. Original files are never modified.
+ * One file (annots.json) maps "moduleId#page" to a list of strokes. Original files are never modified.
  */
 object AnnotStore {
     private const val FILE = "annots.json"

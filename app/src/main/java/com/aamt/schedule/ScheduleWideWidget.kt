@@ -138,7 +138,7 @@ class ScheduleWideWidget : AppWidgetProvider() {
                 val inMonth = d.get(Calendar.MONTH) == view.get(Calendar.MONTH)
                 val weekend = d.get(Calendar.DAY_OF_WEEK).let { it == Calendar.SATURDAY || it == Calendar.SUNDAY }
                 v.setInt(id, "setBackgroundResource", when {
-                    dk == todayKey -> R.drawable.cal_today
+                    dk == todayKey -> R.drawable.cal_today_orange
                     closed.contains(dk) -> R.drawable.cal_closed
                     marks != null && marks.exams.contains(dk) -> R.drawable.cal_exam
                     marks != null && marks.items.contains(dk) -> R.drawable.cal_item

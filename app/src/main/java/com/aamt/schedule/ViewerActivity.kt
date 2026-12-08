@@ -34,7 +34,7 @@ import java.util.concurrent.Executors
  * Opens a PDF or a set of pictures inside the app. You can zoom, flip pages and mark them up with a
  * pen or a highlighter; the marks are saved per page and the original file is never changed.
  *
- * extras: "subject" (String), "ids" (String[] of module ids), "index" (Int, start position for pictures)
+ * extras: "subject" (String), "ids" (array of module ids), "index" (Int, start position for pictures)
  */
 class ViewerActivity : Activity() {
 
