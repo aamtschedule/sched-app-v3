@@ -1667,7 +1667,7 @@ class NotesActivity : Activity() {
         val canvasScroll = ScrollView(this)
         canvasScroll.isFillViewport = false
         canvasScroll.isVerticalScrollBarEnabled = false
-        canvasScroll.addView(canvasFrame, ScrollView.LayoutParams(MATCH, WRAP))
+        canvasScroll.addView(canvasFrame, FrameLayout.LayoutParams(MATCH, WRAP))
         col.addView(canvasScroll, lp(MATCH, 0, 1f, 18, 8, 18, 0))
 
         val inkTools = InkToolbar(this, ink, s.color,
