@@ -169,7 +169,7 @@ class ViewerActivity : Activity() {
         holder.addView(col, FrameLayout.LayoutParams(MATCH, MATCH))
 
         // Kept above the page even in immersive mode, so the user always has an exit control.
-        fullscreenButton = iconBtn(R.drawable.ic_fullscreen, "Enter fullscreen")
+        fullscreenButton = iconBtn(R.drawable.ic_fullscreen, "Enter fullscreen") { setFullscreen(!fullscreen) }
         fullscreenButton.setBackgroundColor(Color.parseColor("#990B1630"))
         val fullLp = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END)
         fullLp.setMargins(0, dp(8), dp(8), 0)
