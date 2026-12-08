@@ -17,9 +17,13 @@ class AlarmReceiver : BroadcastReceiver() {
                 AlarmScheduler.reschedule(ctx, intent.getLongExtra("at", System.currentTimeMillis()) + 1000L)
             }
             ACTION_SNOOZE_FIRE, ACTION_TEST -> startRing(ctx, intent)
-            ACTION_STOP -> ctx.stopService(Intent(ctx, AlarmService::class.java))
+            ACTION_STOP -> {
+                ctx.stopService(Intent(ctx, AlarmService::class.java))
+                try { (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(AlarmService.DONE_NOTIF_ID) } catch (_: Exception) { }
+            }
             ACTION_SNOOZE -> {
                 ctx.stopService(Intent(ctx, AlarmService::class.java))
+                try { (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(AlarmService.DONE_NOTIF_ID) } catch (_: Exception) { }
                 val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 val pi = PendingIntent.getBroadcast(ctx, AlarmScheduler.REQ_SNOOZE,
                     Intent(ctx, AlarmReceiver::class.java).setAction(ACTION_SNOOZE_FIRE)
@@ -33,7 +37,12 @@ class AlarmReceiver : BroadcastReceiver() {
                 Thread {
                     try { SyncWorker.runNow(ctx) }
                     catch (_: Exception) { }
-                    finally { AlarmScheduler.scheduleRefresh(ctx); LiveSyncService.start(ctx); pending.finish() }
+                    finally {
+                        // offline fetches fail, so also re-plan the alarm and widget timers from the saved schedule
+                        try { AlarmScheduler.reschedule(ctx) } catch (_: Exception) { }
+                        ScheduleWidget.scheduleBoundary(ctx)
+                        AlarmScheduler.scheduleRefresh(ctx); LiveSyncService.start(ctx); pending.finish()
+                    }
                 }.start()
             }
             Intent.ACTION_BOOT_COMPLETED,
@@ -42,6 +51,8 @@ class AlarmReceiver : BroadcastReceiver() {
             Intent.ACTION_TIMEZONE_CHANGED -> {
                 AlarmScheduler.reschedule(ctx)
                 AlarmScheduler.scheduleRefresh(ctx)
+                ScheduleWidget.scheduleBoundary(ctx)
+                ScheduleWidget.requestRender(ctx)
                 LiveSyncService.start(ctx)
             }
         }
@@ -51,7 +62,9 @@ class AlarmReceiver : BroadcastReceiver() {
         try {
             val i = Intent(ctx, AlarmService::class.java).putExtras(intent.extras ?: Bundle())
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
-        } catch (e: Exception) { }
+        } catch (e: Exception) {
+            AlarmService.postFallback(ctx, intent.extras ?: Bundle())
+        }
     }
 
     companion object {

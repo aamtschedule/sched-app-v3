@@ -178,6 +178,13 @@ class AlarmSettingsActivity : Activity() {
         buildList()
 
         val battery = card(root, "BATTERY SETTINGS", "Some Android phones restrict background alarms. Allow unrestricted battery use if reminders are delayed.")
+        battery.addView(action("Allow unrestricted battery (recommended)", true) {
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                if (pm.isIgnoringBatteryOptimizations(packageName)) android.widget.Toast.makeText(this, "Already allowed", Toast.LENGTH_SHORT).show()
+                else startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            } catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) { } }
+        })
         battery.addView(action("Open battery settings") {
             try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
         })

@@ -22,6 +22,7 @@ import androidx.core.app.ServiceCompat
 class LiveSyncService : Service() {
     @Volatile private var alive = false
     private var worker: Thread? = null
+    private var screenReceiver: android.content.BroadcastReceiver? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -32,6 +33,19 @@ class LiveSyncService : Service() {
             return START_NOT_STICKY
         }
         startInForeground()
+        if (screenReceiver == null) {
+            screenReceiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(c: Context, i: Intent) {
+                    // the moment the screen turns on, redraw the widgets so no countdown is stale or negative
+                    ScheduleWidget.requestRender(applicationContext)
+                }
+            }
+            try {
+                registerReceiver(screenReceiver, android.content.IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
+                })
+            } catch (_: Exception) { screenReceiver = null }
+        }
         if (!alive) {
             alive = true
             running = true
@@ -122,11 +136,13 @@ class LiveSyncService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         var lastMinute = -1L
+        var fails = 0
         while (alive) {
             val began = System.currentTimeMillis()
             try {
                 if (pm.isInteractive) {
-                    SyncWorker.runNow(applicationContext, true, true)   // redraws widgets only if data changed
+                    // no internet: back off (3s, 6s ... 30s) instead of hammering a dead connection every 1.5s
+                    if (SyncWorker.runNow(applicationContext, true, true)) fails = 0 else fails++   // redraws widgets only if data changed
                     val minute = System.currentTimeMillis() / 60000L
                     if (minute != lastMinute) {
                         lastMinute = minute
@@ -134,7 +150,8 @@ class LiveSyncService : Service() {
                         try { nm.notify(NOTIF_ID, buildNotif(statusText())) } catch (_: Exception) { }
                     }
                 } else lastMinute = -1L   // refresh everything the moment the screen turns on
-                val wait = if (pm.isInteractive) FETCH_MS - (System.currentTimeMillis() - began) else 1500L
+                val period = if (fails > 0) (3000L * fails).coerceAtMost(30_000L) else FETCH_MS
+                val wait = if (pm.isInteractive) period - (System.currentTimeMillis() - began) else 1500L
                 Thread.sleep(wait.coerceAtLeast(100L))
             } catch (e: InterruptedException) {
                 break
@@ -145,6 +162,8 @@ class LiveSyncService : Service() {
     }
 
     override fun onDestroy() {
+        try { screenReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) { }
+        screenReceiver = null
         alive = false
         running = false
         worker?.interrupt()

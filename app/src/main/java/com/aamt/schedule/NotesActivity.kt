@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -27,6 +29,7 @@ import android.text.SpannableStringBuilder
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
+import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StrikethroughSpan
@@ -76,6 +79,11 @@ class NotesActivity : Activity() {
     private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
     private val REQ_UPLOAD = 21
     private val REQ_IMPORT = 22
+    private val REQ_BACKUP = 23
+    private val REQ_RESTORE = 24
+    private val REQ_SKETCH = 25
+    private val REQ_UPLOAD_IMG = 26
+    private val HL_BG = Color.parseColor("#FFD54A")
 
     private lateinit var prefs: SharedPreferences
     private lateinit var holder: FrameLayout
@@ -83,7 +91,9 @@ class NotesActivity : Activity() {
     private var screen = 0
     private var cur: Subj? = null
     private var curNote: JSONObject? = null
-    private var tab = 0                       // 0 notes, 1 modules
+    private var tab = 0                       // 0 notes, 1 modules, 2 images
+    private var noteFilter = 0                // 0 all, 1 mine, 2 shared with me
+    private val thumbs = android.util.LruCache<String, Bitmap>(60)
     private var editing = false
     private var query = ""
     private var listBox: LinearLayout? = null
@@ -155,6 +165,10 @@ class NotesActivity : Activity() {
         setContentView(holder)
         subjects = buildSubjects()
         handleIntent(intent, true)
+        if (!prefs.getBoolean("backup_prompted", false) && !BackupStore.isSet(this)) {
+            prefs.edit().putBoolean("backup_prompted", true).apply()
+            handler.post { firstRunBackupPrompt() }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -187,7 +201,11 @@ class NotesActivity : Activity() {
     } catch (e: Exception) { null }
 
     override fun onPause() { flush(); super.onPause() }
-    override fun onStop() { flush(); super.onStop() }
+    override fun onStop() {
+        flush()
+        if (BackupStore.isSet(this)) { val app = applicationContext; Thread { BackupStore.mirrorNow(app) }.start() }
+        super.onStop()
+    }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -272,7 +290,52 @@ class NotesActivity : Activity() {
 
     private fun removeNote(id: String, noteId: String) {
         val a = notesOf(id)
-        for (i in 0 until a.length()) if (a.getJSONObject(i).optString("id") == noteId) { a.remove(i); break }
+        for (i in 0 until a.length()) if (a.getJSONObject(i).optString("id") == noteId) {
+            val sk = a.getJSONObject(i).optJSONArray("sketches")
+            if (sk != null) for (k in 0 until sk.length()) SketchStore.delete(this, sk.optString(k))
+            a.remove(i); break
+        }
+    }
+
+    private fun sketchIds(n: JSONObject): List<String> {
+        val a = n.optJSONArray("sketches") ?: return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until a.length()) { val id = a.optString(i); if (id.isNotEmpty() && SketchStore.exists(this, id)) out.add(id) }
+        return out
+    }
+
+    private fun addSketchId(n: JSONObject, id: String) {
+        val a = n.optJSONArray("sketches") ?: JSONArray().also { n.put("sketches", it) }
+        for (i in 0 until a.length()) if (a.optString(i) == id) return
+        a.put(id)
+        n.put("ts", System.currentTimeMillis())
+    }
+
+    private fun dropSketchId(n: JSONObject, id: String) {
+        val a = n.optJSONArray("sketches") ?: return
+        val keep = JSONArray()
+        for (i in 0 until a.length()) if (a.optString(i) != id) keep.put(a.optString(i))
+        n.put("sketches", keep)
+        n.put("ts", System.currentTimeMillis())
+    }
+
+    private fun isShared(n: JSONObject) = n.optBoolean("shared", false)
+
+    private fun myName(): String = prefs.getString("my_name", "") ?: ""
+
+    /** Asks once for the name classmates will see on notes you share. */
+    private fun ensureName(then: () -> Unit) {
+        if (prefs.contains("my_name")) { then(); return }
+        val e = EditText(this)
+        e.hint = "Your name"
+        e.setSingleLine(true)
+        e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        AlertDialog.Builder(this).setTitle("Who should classmates see?")
+            .setMessage("Your name is attached to the notes you share, so they know who wrote them.")
+            .setView(e)
+            .setPositiveButton("Save") { _, _ -> prefs.edit().putString("my_name", e.text.toString().trim()).apply(); then() }
+            .setNegativeButton("Stay anonymous") { _, _ -> prefs.edit().putString("my_name", "").apply(); then() }
+            .show()
     }
 
     private fun label(s: Subj) = s.id + (if (s.desc.isNotEmpty() && s.id != "GENERAL") " \u2014 " + s.desc else "")
@@ -357,8 +420,13 @@ class NotesActivity : Activity() {
 
     // ------------------------------------------------------------------ share / import
 
-    private fun sharedOf(n: JSONObject) = SharedNote(uidOf(n), n.optString("title").ifBlank { titleOf(n) }, n.optString("body"),
-        classDateOf(n), n.optLong("created", n.optLong("ts")), n.optLong("ts"))
+    private fun sharedOf(n: JSONObject, withSketches: Boolean = false): SharedNote {
+        val packs = ArrayList<SketchPack>()
+        if (withSketches) for (id in sketchIds(n)) SketchStore.pack(this, id)?.let { packs.add(SketchPack(id, it.first, it.second)) }
+        return SharedNote(uidOf(n), n.optString("title").ifBlank { titleOf(n) }, n.optString("body"),
+            classDateOf(n), n.optLong("created", n.optLong("ts")), n.optLong("ts"),
+            n.optString("author").ifBlank { myName() }, packs)
+    }
 
     private fun send(text: String, subject: String) {
         val i = Intent(Intent.ACTION_SEND)
@@ -372,12 +440,14 @@ class NotesActivity : Activity() {
     private fun noteText(s: Subj, n: JSONObject): String = NoteShare.toText(label(s), sharedOf(n), s.id)
 
     private fun shareNoteText(s: Subj, n: JSONObject) {
+        if (!prefs.contains("my_name")) { ensureName { shareNoteText(s, n) }; return }
         flush()
         if (n.optString("title").isBlank() && n.optString("body").isBlank()) { toast("Nothing to share yet"); return }
         send(noteText(s, n), titleOf(n))
     }
 
     private fun shareFile(s: Subj, notes: List<JSONObject>) {
+        if (!prefs.contains("my_name")) { ensureName { shareFile(s, notes) }; return }
         flush()
         if (notes.isEmpty()) { toast("No notes to share"); return }
         try {
@@ -387,7 +457,7 @@ class NotesActivity : Activity() {
             val base = if (notes.size == 1) NoteShare.safeName(titleOf(first)).ifEmpty { "note" } else "${notes.size}_notes"
             val name = "${s.id}_${classDateOf(first)}_$base${NoteShare.EXT}"
             val f = File(dir, name)
-            f.writeText(NoteShare.toJson(s.id, s.desc, notes.map { sharedOf(it) }))
+            f.writeText(NoteShare.toJson(s.id, s.desc, notes.map { sharedOf(it, true) }))
             val uri = FileProvider.getUriForFile(this, packageName + ".files", f)
             val i = Intent(Intent.ACTION_SEND)
             i.type = NoteShare.MIME
@@ -410,7 +480,7 @@ class NotesActivity : Activity() {
         if (n.optString("title").isBlank() && n.optString("body").isBlank()) { toast("Nothing to share yet"); return }
         sheet("Share \u201C${titleOf(n)}\u201D", listOf(
             SheetItem(R.drawable.ic_share, "Share as message", "Readable text with the class date, any chat app", s.color) { shareNoteText(s, n) },
-            SheetItem(R.drawable.ic_file, "Share as note file", "${NoteDates.group(classDateOf(n))} \u00B7 opens straight into AAMT Schedule", s.color) { shareFile(s, listOf(n)) },
+            SheetItem(R.drawable.ic_file, "Share as note file", (if (sketchIds(n).isNotEmpty()) "Includes your drawings \u00B7 " else "") + "opens straight into AAMT Schedule", s.color) { shareFile(s, listOf(n)) },
             SheetItem(R.drawable.ic_copy, "Copy to clipboard", "Paste it anywhere", MUTED) { copyText(noteText(s, n)) }
         ))
     }
@@ -431,6 +501,41 @@ class NotesActivity : Activity() {
             SheetItem(R.drawable.ic_download, "From a note file", "Pick a .aamtnote file you received", Color.parseColor("#5B8CFF")) { pickImportFile(s) },
             SheetItem(R.drawable.ic_copy, "From clipboard", "Paste a note a classmate sent as a message", Color.parseColor("#5B8CFF")) { importClipboard(s) }
         ))
+    }
+
+    private fun treeIntent(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+
+    private fun pickBackupFolder() {
+        try { startActivityForResult(treeIntent(), REQ_BACKUP) } catch (e: Exception) { toast("No folder picker found") }
+    }
+
+    private fun pickRestoreFolder() {
+        try { startActivityForResult(treeIntent(), REQ_RESTORE) } catch (e: Exception) { toast("No folder picker found") }
+    }
+
+    private fun backupSheet() {
+        val blue = Color.parseColor("#5B8CFF")
+        val items = ArrayList<SheetItem>()
+        items.add(SheetItem(R.drawable.ic_backup, if (BackupStore.isSet(this)) "Change backup folder" else "Keep notes after uninstall",
+            BackupStore.statusText(this), blue) { pickBackupFolder() })
+        items.add(SheetItem(R.drawable.ic_download, "Restore from backup folder", "After reinstalling, pick the same folder", blue) { pickRestoreFolder() })
+        if (BackupStore.isSet(this)) items.add(SheetItem(R.drawable.ic_upload, "Back up now", null, blue) {
+            val app = applicationContext
+            Thread { val ok = BackupStore.mirrorNow(app); runOnUiThread { toast(if (ok) "Backed up" else "Backup failed") } }.start()
+        })
+        sheet("Backup & restore", items)
+    }
+
+    private fun firstRunBackupPrompt() {
+        AlertDialog.Builder(this)
+            .setTitle("Keep your notes if you reinstall?")
+            .setMessage("Android deletes an app's notes and files when it is uninstalled. Pick a folder (for example in Documents) and AAMT Schedule keeps a copy of your notes and modules there. After reinstalling, choose the same folder to get them back.")
+            .setPositiveButton("Choose folder") { _, _ -> pickBackupFolder() }
+            .setNeutralButton("Restore a backup") { _, _ -> pickRestoreFolder() }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     private var importTarget: Subj? = null
@@ -481,15 +586,33 @@ class NotesActivity : Activity() {
             .show()
     }
 
+    /** Writes the drawings that came with a shared note onto this phone; returns their (possibly new) ids. */
+    private fun unpackSketches(n: SharedNote): JSONArray {
+        val ids = JSONArray()
+        for (k in n.sketches) {
+            val id = if (SketchStore.exists(this, k.id)) newId() else k.id   // never share files between two notes
+            if (SketchStore.unpack(this, id, k.png, k.ink)) ids.put(id)
+        }
+        return ids
+    }
+
     private fun doAdd(s: Subj, notes: List<SharedNote>, replace: Boolean) {
         for (n in notes.reversed()) {
             val ex = findByUid(s.id, n.uid)
             if (ex != null && replace) {
                 ex.put("title", n.title).put("body", n.body).put("classDate", n.classDate).put("ts", n.edited)
+                if (n.author.isNotBlank()) ex.put("author", n.author).put("shared", true)
+                if (n.sketches.isNotEmpty()) {
+                    for (old in sketchIds(ex)) SketchStore.delete(this, old)
+                    ex.put("sketches", unpackSketches(n))
+                }
             } else {
                 val o = newNoteObj(n.title, n.body, n.classDate)
                 o.put("created", n.created).put("ts", n.edited)
                 if (n.uid.isNotEmpty() && ex == null) o.put("uid", n.uid)
+                o.put("shared", true)
+                if (n.author.isNotBlank()) o.put("author", n.author)
+                if (n.sketches.isNotEmpty()) o.put("sketches", unpackSketches(n))
                 prepend(s.id, o)
             }
         }
@@ -512,6 +635,18 @@ class NotesActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SKETCH) {
+            val n = curNote ?: return
+            val id = data?.getStringExtra("id") ?: return
+            when (resultCode) {
+                RESULT_OK -> addSketchId(n, id)
+                RESULT_FIRST_USER -> dropSketchId(n, id)
+                else -> return
+            }
+            flush()
+            showNote()
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
         when (requestCode) {
             REQ_UPLOAD -> {
@@ -539,6 +674,48 @@ class NotesActivity : Activity() {
                     }
                 }.start()
             }
+            REQ_UPLOAD_IMG -> {
+                val s = cur ?: return
+                val uris = ArrayList<Uri>()
+                data.data?.let { uris.add(it) }
+                data.clipData?.let { cd -> for (k in 0 until cd.itemCount) cd.getItemAt(k).uri?.let { u -> if (!uris.contains(u)) uris.add(u) } }
+                if (uris.isEmpty()) return
+                val dlg = AlertDialog.Builder(this).setMessage(if (uris.size == 1) "Adding image\u2026" else "Adding ${uris.size} images\u2026")
+                    .setCancelable(false).show()
+                val app = applicationContext
+                Thread {
+                    var ok = 0
+                    for (u in uris) if (ModulesStore.add(app, s.id, u) != null) ok++
+                    runOnUiThread {
+                        try { dlg.dismiss() } catch (e: Exception) { }
+                        toast(if (ok == uris.size) "$ok image" + (if (ok == 1) "" else "s") + " added to ${s.id}" else "$ok of ${uris.size} added")
+                        tab = 2
+                        if (screen == 1 && cur?.id == s.id) showSubject()
+                    }
+                }.start()
+            }
+            REQ_BACKUP, REQ_RESTORE -> {
+                val u = data.data ?: return
+                try { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } catch (e: Exception) { }
+                BackupStore.setTree(this, u)
+                val app = applicationContext
+                val restoring = requestCode == REQ_RESTORE
+                val dlg = AlertDialog.Builder(this).setMessage(if (restoring) "Restoring\u2026" else "Backing up\u2026").setCancelable(false).show()
+                Thread {
+                    val r = if (restoring) BackupStore.restore(app, u) else null
+                    val ok = BackupStore.mirrorNow(app)
+                    runOnUiThread {
+                        try { dlg.dismiss() } catch (e: Exception) { }
+                        toast(when {
+                            restoring && r == null -> "No AAMT backup found in that folder"
+                            restoring -> "Restored ${r!!.first} notes and ${r.second} modules"
+                            ok -> "Backup folder set. Your notes are saved there."
+                            else -> "Could not write to that folder - pick another one"
+                        })
+                        if (screen == 0) showGrid()
+                    }
+                }.start()
+            }
             REQ_IMPORT -> {
                 val u = data.data ?: return
                 val txt = readText(u)
@@ -563,6 +740,17 @@ class NotesActivity : Activity() {
     }
 
     private fun openModule(m: ModulesStore.Module) {
+        val s = cur
+        if (s != null && (ModulesStore.isPdf(m) || ModulesStore.isImage(m))) {
+            val ids = if (ModulesStore.isImage(m)) ModulesStore.list(this, s.id).filter { ModulesStore.isImage(it) }.map { it.id } else listOf(m.id)
+            startActivity(Intent(this, ViewerActivity::class.java).putExtra("subject", s.id)
+                .putExtra("ids", ids.toTypedArray()).putExtra("index", ids.indexOf(m.id).coerceAtLeast(0)))
+            return
+        }
+        openModuleExternal(m)
+    }
+
+    private fun openModuleExternal(m: ModulesStore.Module) {
         try {
             val uri = ModulesStore.uriOf(this, m)
             val i = Intent(Intent.ACTION_VIEW)
@@ -588,7 +776,9 @@ class NotesActivity : Activity() {
 
     private fun moduleMenu(s: Subj, m: ModulesStore.Module) {
         sheet(m.name, listOf(
-            SheetItem(R.drawable.ic_file, "Open", kindOf(m).label + " \u00B7 " + ModulesStore.sizeText(m.size), s.color) { openModule(m) },
+            SheetItem(R.drawable.ic_file, "Open", kindOf(m).label + " \u00B7 " + ModulesStore.sizeText(m.size) +
+                (if (ModulesStore.isPdf(m)) " \u00B7 highlight & draw inside the app" else ""), s.color) { openModule(m) },
+            SheetItem(R.drawable.ic_link, "Open in another app", null, MUTED) { openModuleExternal(m) },
             SheetItem(R.drawable.ic_share, "Share file", "Send it to a classmate", s.color) { shareModule(m) },
             SheetItem(R.drawable.ic_edit, "Rename", null, MUTED) { renameModule(s, m) },
             SheetItem(R.drawable.ic_trash, "Delete", "Removes it from this phone", Color.parseColor("#FF6B6B")) {
@@ -630,6 +820,7 @@ class NotesActivity : Activity() {
         ttl.addView(tv("Notes & modules", 24f, Color.WHITE, true))
         ttl.addView(tv("Pick a subject", 12f, MUTED))
         head.addView(ttl, lp(0, WRAP, 1f, 4))
+        head.addView(icon(R.drawable.ic_backup, Color.WHITE, 22, 9, "Backup") { backupSheet() })
         head.addView(icon(R.drawable.ic_download, Color.WHITE, 22, 9, "Import notes") { importSheet(null) })
         col.addView(head)
 
@@ -756,7 +947,9 @@ class NotesActivity : Activity() {
 
         // segmented tabs
         val nNotes = notesOf(s.id).length()
-        val nMods = ModulesStore.count(this, s.id)
+        val allMods = ModulesStore.list(this, s.id)
+        val nImgs = allMods.count { ModulesStore.isImage(it) }
+        val nMods = allMods.size - nImgs
         val seg = LinearLayout(this)
         seg.orientation = LinearLayout.HORIZONTAL
         seg.background = rounded(CARD, 14, STROKE)
@@ -766,16 +959,17 @@ class NotesActivity : Activity() {
             val b = LinearLayout(this)
             b.orientation = LinearLayout.HORIZONTAL
             b.gravity = Gravity.CENTER
-            b.setPadding(dp(8), dp(9), dp(8), dp(9))
+            b.setPadding(dp(6), dp(9), dp(6), dp(9))
             if (on) b.background = rounded(s.color, 11)
             val c = if (on) INK else MUTED
             b.addView(icon(res, c, 16, 0), LinearLayout.LayoutParams(dp(16), dp(16)))
-            b.addView(tv(text, 13f, c, true), lp(WRAP, WRAP, 0f, 7, 0, 0, 0))
+            b.addView(tv(text, 12f, c, true).also { it.maxLines = 1 }, lp(WRAP, WRAP, 0f, 5, 0, 0, 0))
             b.setOnClickListener { if (tab != i) { tab = i; query = ""; showSubject() } }
             seg.addView(b, lp(0, WRAP, 1f))
         }
         segBtn(0, R.drawable.ic_note, "Notes ($nNotes)")
         segBtn(1, R.drawable.ic_folder, "Modules ($nMods)")
+        segBtn(2, R.drawable.ic_image, "Images ($nImgs)")
         col.addView(seg, lp(MATCH, WRAP, 0f, 0, 10, 0, 0))
 
         if (tab == 0) {
@@ -821,8 +1015,8 @@ class NotesActivity : Activity() {
         fab.setPadding(dp(18), dp(13), dp(22), dp(13))
         fab.elevation = dp(6).toFloat()
         fab.addView(icon(if (tab == 0) R.drawable.ic_add else R.drawable.ic_upload, INK, 20, 0), LinearLayout.LayoutParams(dp(20), dp(20)))
-        fab.addView(tv(if (tab == 0) "New note" else "Upload module", 15f, INK, true), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
-        fab.setOnClickListener { if (tab == 0) createAndOpen(s) else pickModules(s) }
+        fab.addView(tv(when (tab) { 0 -> "New note"; 1 -> "Upload module"; else -> "Add images" }, 15f, INK, true), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+        fab.setOnClickListener { when (tab) { 0 -> createAndOpen(s); 1 -> pickModules(s); else -> pickImages(s) } }
         val fl = FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END)
         fl.setMargins(0, 0, dp(18), dp(20))
         holder.addView(fab, fl)
@@ -833,7 +1027,8 @@ class NotesActivity : Activity() {
         sheet(s.id, listOf(
             SheetItem(R.drawable.ic_share, "Share all notes", "As a message or one note file", s.color) { shareAllSheet(s) },
             SheetItem(R.drawable.ic_download, "Import notes", "From a note file or the clipboard", s.color) { importSheet(s) },
-            SheetItem(R.drawable.ic_upload, "Upload a module", "PDF, slides, docs, pictures\u2026", s.color) { pickModules(s) }
+            SheetItem(R.drawable.ic_upload, "Upload a module", "PDF, slides, docs\u2026", s.color) { pickModules(s) },
+            SheetItem(R.drawable.ic_image, "Add images", "Photos of the board, handouts, slides", s.color) { pickImages(s) }
         ))
     }
 
@@ -857,7 +1052,7 @@ class NotesActivity : Activity() {
         val box = listBox ?: return
         val s = cur ?: return
         box.removeAllViews()
-        if (tab == 1) rebuildModules(box, s) else rebuildNotes(box, s)
+        when (tab) { 1 -> rebuildModules(box, s); 2 -> rebuildImages(box, s); else -> rebuildNotes(box, s) }
         box.addView(View(this), lp(MATCH, dp(96)))
     }
 
@@ -865,8 +1060,30 @@ class NotesActivity : Activity() {
         val all = notesOf(s.id)
         val q = query.trim().lowercase()
         val list = ArrayList<JSONObject>()
+        var sharedCount = 0
+        for (i in 0 until all.length()) if (isShared(all.getJSONObject(i))) sharedCount++
+        if (sharedCount == 0) noteFilter = 0
+        if (sharedCount > 0) {
+            val chips = LinearLayout(this)
+            chips.orientation = LinearLayout.HORIZONTAL
+            fun chip(i: Int, text: String) {
+                val on = noteFilter == i
+                val c = tv(text, 12f, if (on) INK else MUTED, true)
+                c.setPadding(dp(14), dp(7), dp(14), dp(7))
+                c.background = rounded(if (on) s.color else CARD, 16, if (on) s.color else STROKE)
+                c.setOnClickListener { noteFilter = i; rebuildList() }
+                chips.addView(c, lp(WRAP, WRAP, 0f, 0, 0, 8, 0))
+            }
+            chip(0, "All"); chip(1, "My notes"); chip(2, "From classmates ($sharedCount)")
+            val hs = android.widget.HorizontalScrollView(this)
+            hs.isHorizontalScrollBarEnabled = false
+            hs.addView(chips)
+            box.addView(hs, lp(MATCH, WRAP, 0f, 0, 2, 0, 4))
+        }
         for (i in 0 until all.length()) {
             val n = all.getJSONObject(i)
+            if (noteFilter == 1 && isShared(n)) continue
+            if (noteFilter == 2 && !isShared(n)) continue
             if (q.isNotEmpty() && !(n.optString("title").lowercase().contains(q) || n.optString("body").lowercase().contains(q))) continue
             list.add(n)
         }
@@ -917,6 +1134,16 @@ class NotesActivity : Activity() {
         foot.orientation = LinearLayout.HORIZONTAL
         foot.gravity = Gravity.CENTER_VERTICAL
         foot.setPadding(0, dp(8), 0, 0)
+        if (isShared(n)) {
+            foot.addView(icon(R.drawable.ic_person, s.color, 12, 0), LinearLayout.LayoutParams(dp(12), dp(12)))
+            val who = n.optString("author").ifBlank { "classmate" }
+            foot.addView(tv(who, 11f, s.color, true).also { it.maxLines = 1; it.ellipsize = TextUtils.TruncateAt.END; it.maxWidth = dp(110) }, lp(WRAP, WRAP, 0f, 4, 0, 12, 0))
+        }
+        val nSk = sketchIds(n).size
+        if (nSk > 0) {
+            foot.addView(icon(R.drawable.ic_brush, DIM, 12, 0), LinearLayout.LayoutParams(dp(12), dp(12)))
+            foot.addView(tv("$nSk", 11f, DIM, true), lp(WRAP, WRAP, 0f, 4, 0, 12, 0))
+        }
         foot.addView(icon(R.drawable.ic_clock, DIM, 12, 0), LinearLayout.LayoutParams(dp(12), dp(12)))
         foot.addView(tv(TimeFmt.stamp(n.optLong("ts")), 11f, DIM), lp(WRAP, WRAP, 0f, 5, 0, 0, 0))
         val pr = NoteFormat.progress(n.optString("body"))
@@ -948,10 +1175,10 @@ class NotesActivity : Activity() {
     }
 
     private fun rebuildModules(box: LinearLayout, s: Subj) {
-        val mods = ModulesStore.list(this, s.id)
+        val mods = ModulesStore.list(this, s.id).filter { !ModulesStore.isImage(it) }
         if (mods.isEmpty()) {
             box.addView(emptyState(R.drawable.ic_folder, "No modules for ${s.id} yet",
-                "Upload the PDFs, slides or documents for this subject. They stay on your phone and can be opened or shared any time."), lp(MATCH, WRAP))
+                "Upload the PDFs, slides or documents for this subject. PDFs open inside the app, where you can highlight and draw on them."), lp(MATCH, WRAP))
             return
         }
         for (m in mods) {
@@ -975,13 +1202,79 @@ class NotesActivity : Activity() {
             nm.ellipsize = TextUtils.TruncateAt.MIDDLE
             txt.addView(nm)
             txt.addView(tv(k.label + " \u00B7 " + ModulesStore.sizeText(m.size), 12f, MUTED))
-            txt.addView(tv("Added " + TimeFmt.stamp(m.ts), 11f, DIM))
+            val marked = if (ModulesStore.isPdf(m)) AnnotStore.count(this, m.id) else 0
+            txt.addView(tv("Added " + TimeFmt.stamp(m.ts) + (if (marked > 0) " \u00B7 $marked marked page" + (if (marked == 1) "" else "s") else ""), 11f, DIM))
             row.addView(txt, lp(0, WRAP, 1f, 12))
             row.addView(icon(R.drawable.ic_more, MUTED, 20, 10, "Module options") { moduleMenu(s, m) })
             ripple(row)
             row.setOnClickListener { openModule(m) }
             row.setOnLongClickListener { moduleMenu(s, m); true }
             box.addView(row, lp(MATCH, WRAP, 0f, 0, 0, 0, 8))
+        }
+    }
+
+    private fun pickImages(s: Subj) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "image/*"
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        try { startActivityForResult(i, REQ_UPLOAD_IMG) } catch (e: ActivityNotFoundException) { toast("No file picker found") }
+    }
+
+    private fun thumbOf(m: ModulesStore.Module, px: Int): Bitmap? {
+        thumbs.get(m.id)?.let { return it }
+        return try {
+            val f = ModulesStore.fileOf(this, m)
+            val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, b)
+            var sample = 1
+            while (b.outWidth / (sample * 2) >= px && b.outHeight / (sample * 2) >= px) sample *= 2
+            val bmp = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            if (bmp != null) thumbs.put(m.id, bmp)
+            bmp
+        } catch (e: Throwable) { null }
+    }
+
+    private fun rebuildImages(box: LinearLayout, s: Subj) {
+        val imgs = ModulesStore.list(this, s.id).filter { ModulesStore.isImage(it) }
+        if (imgs.isEmpty()) {
+            box.addView(emptyState(R.drawable.ic_image, "No images for ${s.id} yet",
+                "Upload photos of the board, slides or handouts. Tap one to view it, zoom in and highlight or draw on it."), lp(MATCH, WRAP))
+            return
+        }
+        val cols = if (resources.configuration.screenWidthDp >= 600) 4 else 3
+        val gap = dp(6)
+        val side = (resources.displayMetrics.widthPixels - dp(32) - gap * (cols - 1)) / cols
+        var row: LinearLayout? = null
+        for ((i, m) in imgs.withIndex()) {
+            if (i % cols == 0) {
+                row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                box.addView(row, lp(MATCH, WRAP, 0f, 0, 0, 0, 6))
+            }
+            val cell = FrameLayout(this)
+            cell.background = rounded(CARD, 10, STROKE)
+            val iv = ImageView(this)
+            iv.scaleType = ImageView.ScaleType.CENTER_CROP
+            cell.addView(iv, FrameLayout.LayoutParams(MATCH, MATCH))
+            val cached = thumbs.get(m.id)
+            if (cached != null) iv.setImageBitmap(cached)
+            else Thread {
+                val b = thumbOf(m, side)
+                if (b != null) runOnUiThread { if (screen == 1 && tab == 2) iv.setImageBitmap(b) }
+            }.start()
+            if (AnnotStore.count(this, m.id) > 0) {
+                val dot = ImageView(this)
+                dot.setImageResource(R.drawable.ic_highlight)
+                dot.setColorFilter(HL_BG)
+                dot.background = rounded(Color.parseColor("#AA050A15"), 10)
+                dot.setPadding(dp(4), dp(4), dp(4), dp(4))
+                cell.addView(dot, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).also { it.setMargins(0, dp(4), dp(4), 0) })
+            }
+            ripple(cell)
+            cell.setOnClickListener { openModule(m) }
+            cell.setOnLongClickListener { moduleMenu(s, m); true }
+            row!!.addView(cell, LinearLayout.LayoutParams(side, side).also { it.rightMargin = if (i % cols == cols - 1) 0 else gap })
         }
     }
 
@@ -1103,6 +1396,8 @@ class NotesActivity : Activity() {
             if (g == "Today" || g == "Yesterday") g + " \u00B7 " + NoteDates.pretty(classDateOf(n)).substringAfter(", ") else NoteDates.pretty(classDateOf(n)) }, s.color))
         val pr = NoteFormat.progress(n.optString("body"))
         if (pr.second > 0) chips.addView(metaChip(R.drawable.ic_check, "${pr.first}/${pr.second} done", if (pr.first == pr.second) s.color else DIM), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+        if (isShared(n)) chips.addView(metaChip(R.drawable.ic_person, "From " + n.optString("author").ifBlank { "a classmate" }, s.color), lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
+        chips.addView(metaChip(R.drawable.ic_brush, "Add sketch", s.color) { openSketch("", s) }, lp(WRAP, WRAP, 0f, 8, 0, 0, 0))
         val sc = android.widget.HorizontalScrollView(this)
         sc.isHorizontalScrollBarEnabled = false
         sc.addView(chips)
@@ -1131,9 +1426,56 @@ class NotesActivity : Activity() {
                 else false
             }
         }
-        box.addView(body)
+        val wide = resources.configuration.screenWidthDp >= 600
+        val sketches = sketchStrip(n, s, wide)
+        if (sketches != null && wide) {
+            // tablet / landscape: the drawings sit at the side of the text
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.addView(body, lp(0, WRAP, 1f))
+            row.addView(sketches, lp(dp(200), WRAP, 0f, 16, 0, 0, 0))
+            box.addView(row)
+        } else {
+            if (sketches != null) box.addView(sketches, lp(MATCH, WRAP, 0f, 0, 0, 0, 14))
+            box.addView(body)
+        }
         scroll.addView(box)
         col.addView(scroll, lp(MATCH, 0, 1f))
+    }
+
+    private fun openSketch(id: String, s: Subj) {
+        flush()
+        startActivityForResult(Intent(this, SketchActivity::class.java).putExtra("id", id).putExtra("accent", s.color), REQ_SKETCH)
+    }
+
+    /** The drawings attached to a note: a column at the side (wide screens) or a strip above the text. */
+    private fun sketchStrip(n: JSONObject, s: Subj, vertical: Boolean): View? {
+        val ids = sketchIds(n)
+        if (ids.isEmpty()) return null
+        val tw = if (vertical) 200 else 150
+        val th = tw * 3 / 4
+        val box = LinearLayout(this)
+        box.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        for (id in ids) {
+            val iv = ImageView(this)
+            iv.scaleType = ImageView.ScaleType.CENTER_CROP
+            iv.background = rounded(CARD, 12, STROKE)
+            iv.clipToOutline = true
+            iv.outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) { o.setRoundRect(0, 0, v.width, v.height, dp(12).toFloat()) }
+            }
+            val key = "sk:" + id + SketchStore.png(this, id).lastModified()
+            val bmp = thumbs.get(key) ?: SketchStore.thumb(this, id, dp(tw)).also { if (it != null) thumbs.put(key, it) }
+            if (bmp != null) iv.setImageBitmap(bmp)
+            iv.setOnClickListener { openSketch(id, s) }
+            ripple(iv)
+            box.addView(iv, lp(dp(tw), dp(th), 0f, 0, 0, if (vertical) 0 else 8, if (vertical) 8 else 0))
+        }
+        if (vertical) return box
+        val hs = android.widget.HorizontalScrollView(this)
+        hs.isHorizontalScrollBarEnabled = false
+        hs.addView(box)
+        return hs
     }
 
     private fun checkDrawable(on: Boolean, color: Int, sizePx: Int): android.graphics.drawable.Drawable {
@@ -1178,7 +1520,21 @@ class NotesActivity : Activity() {
             }
             if (idx < lines.size - 1) sb.append("\n")
         }
+        applyHighlights(sb)
         return sb
+    }
+
+    /** ==text== becomes yellow-highlighted text with the markers removed (one display line per stored line is kept). */
+    private fun applyHighlights(sb: SpannableStringBuilder) {
+        val hits = NoteFormat.HL.findAll(sb.toString()).toList().asReversed()
+        for (m in hits) {
+            val st = m.range.first
+            val en = m.range.last + 1
+            sb.setSpan(BackgroundColorSpan(HL_BG), st + 2, en - 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(ForegroundColorSpan(INK), st + 2, en - 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.delete(en - 2, en)
+            sb.delete(st, st + 2)
+        }
     }
 
     /** Read mode is read-only, but ticking a checklist box stays possible. */
@@ -1238,6 +1594,7 @@ class NotesActivity : Activity() {
         val line = View(this)
         line.setBackgroundColor(STROKE)
         col.addView(line, lp(MATCH, 1, 0f, 18, 0, 18, 0))
+        sketchStrip(n, s, false)?.let { col.addView(it, lp(MATCH, WRAP, 0f, 18, 10, 18, 0)) }
 
         val body = EditText(this)
         body.hint = "Write your notes here\u2026"
@@ -1281,6 +1638,8 @@ class NotesActivity : Activity() {
         tools.addView(icon(R.drawable.ic_checklist, MUTED, 22, 10, "Checklist") { togglePrefix(NoteFormat.OFF) })
         tools.addView(icon(R.drawable.ic_bullet, MUTED, 22, 10, "Bullet list") { togglePrefix("\u2022 ") })
         tools.addView(icon(R.drawable.ic_heading, MUTED, 22, 10, "Heading") { cycleHeading() })
+        tools.addView(icon(R.drawable.ic_highlight, MUTED, 22, 10, "Highlight selected text") { toggleHighlight() })
+        tools.addView(icon(R.drawable.ic_brush, MUTED, 22, 10, "Draw a sketch") { openSketch("", s) })
         val cnt = tv("", 11f, DIM)
         cnt.gravity = Gravity.END
         counter = cnt
@@ -1321,6 +1680,55 @@ class NotesActivity : Activity() {
             }
             pos += l.length + 1
         }
+        for (sp in e.getSpans(0, e.length, HlBg::class.java)) e.removeSpan(sp)
+        for (sp in e.getSpans(0, e.length, HlInk::class.java)) e.removeSpan(sp)
+        for (sp in e.getSpans(0, e.length, HlMark::class.java)) e.removeSpan(sp)
+        for (m in NoteFormat.HL.findAll(e.toString())) {
+            val st = m.range.first
+            val en = m.range.last + 1
+            e.setSpan(HlBg(HL_BG), st + 2, en - 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            e.setSpan(HlInk(INK), st + 2, en - 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            e.setSpan(HlMark(DIM), st, st + 2, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            e.setSpan(HlMark(DIM), en - 2, en, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    /** Wraps the selected text (or the current line) in ==markers==; tap again on the same text to remove it. */
+    private fun toggleHighlight() {
+        val body = bodyBox ?: return
+        val e = body.text
+        val txt = e.toString()
+        var a = body.selectionStart
+        var b = body.selectionEnd
+        if (a < 0) return
+        if (a > b) { val t = a; a = b; b = t }
+        if (a == b) {
+            val ls = if (a == 0) 0 else txt.lastIndexOf('\n', a - 1) + 1
+            val le = txt.indexOf('\n', ls).let { if (it < 0) txt.length else it }
+            var st = ls
+            for (p in listOf(NoteFormat.OFF, NoteFormat.ON, "\u2022 ", "## ", "# ")) if (txt.startsWith(p, ls)) { st = ls + p.length; break }
+            // inside an existing highlight on this line: remove it
+            for (m in NoteFormat.HL.findAll(txt.substring(ls, le))) {
+                val ms = ls + m.range.first
+                val me = ls + m.range.last + 1
+                if (a in ms..me) { e.delete(me - 2, me); e.delete(ms, ms + 2); return }
+            }
+            a = st; b = le
+        }
+        while (a < b && txt[a].isWhitespace()) a++
+        while (b > a && txt[b - 1].isWhitespace()) b--
+        if (a >= b) { toast("Select some text to highlight"); return }
+        val seg = txt.substring(a, b)
+        if (seg.contains('\n')) { toast("Highlight one line at a time"); return }
+        if (a >= 2 && b + 2 <= txt.length && txt.startsWith("==", a - 2) && txt.startsWith("==", b)) {
+            e.delete(b, b + 2); e.delete(a - 2, a)
+            body.setSelection(a - 2, b - 2)
+            return
+        }
+        if (seg.contains('=')) { toast("Can't highlight text that contains \"=\""); return }
+        e.insert(b, "==")
+        e.insert(a, "==")
+        body.setSelection(a + 2, b + 2)
     }
 
     /** Pressing Enter on a list line starts the next item; Enter on an empty item ends the list. */

@@ -28,9 +28,17 @@ class IconSpan(d: Drawable, private val gap: Int) : ImageSpan(d, android.text.st
     }
 }
 
+/** Own span types so the editor can find (and replace) exactly its highlight styling and nothing the keyboard added. */
+class HlBg(c: Int) : android.text.style.BackgroundColorSpan(c)
+class HlInk(c: Int) : android.text.style.ForegroundColorSpan(c)
+class HlMark(c: Int) : android.text.style.ForegroundColorSpan(c)
+
 /** A note as it travels between phones. */
+data class SketchPack(val id: String, val png: String, val ink: String)
+
 data class SharedNote(val uid: String, val title: String, val body: String,
-                      val classDate: String, val created: Long, val edited: Long)
+                      val classDate: String, val created: Long, val edited: Long,
+                      val author: String = "", val sketches: List<SketchPack> = emptyList())
 
 data class SharedBundle(val subject: String, val subjectDesc: String, val notes: List<SharedNote>)
 
@@ -66,7 +74,10 @@ object NoteFormat {
     fun plain(body: String): String =
         body.split("\n").joinToString(" ") { l ->
             l.removePrefix(OFF).removePrefix(ON).removePrefix("## ").removePrefix("# ").removePrefix("\u2022 ").trim()
-        }.replace(Regex("\\s+"), " ").trim()
+        }.replace(HL, "$1").replace(Regex("\\s+"), " ").trim()
+
+    /** ==highlighted text== */
+    val HL = Regex("==(\\S(?:[^=\\n]*\\S)?)==")
 }
 
 object NoteDates {
@@ -105,8 +116,16 @@ object NoteShare {
 
     fun toJson(subject: String, desc: String, notes: List<SharedNote>): String {
         val arr = JSONArray()
-        for (n in notes) arr.put(JSONObject().put("uid", n.uid).put("title", n.title).put("body", n.body)
-            .put("classDate", n.classDate).put("created", n.created).put("edited", n.edited))
+        for (n in notes) {
+            val o = JSONObject().put("uid", n.uid).put("title", n.title).put("body", n.body)
+                .put("classDate", n.classDate).put("created", n.created).put("edited", n.edited).put("author", n.author)
+            if (n.sketches.isNotEmpty()) {
+                val sk = JSONArray()
+                for (k in n.sketches) sk.put(JSONObject().put("id", k.id).put("png", k.png).put("ink", k.ink))
+                o.put("sketches", sk)
+            }
+            arr.put(o)
+        }
         return JSONObject().put("aamt", 2).put("kind", "notes").put("subject", subject)
             .put("subjectDesc", desc).put("sharedAt", System.currentTimeMillis()).put("notes", arr).toString()
     }
@@ -121,8 +140,15 @@ object NoteShare {
                 val x = a.getJSONObject(i)
                 val edited = x.optLong("edited", System.currentTimeMillis())
                 val created = x.optLong("created", edited)
+                val packs = ArrayList<SketchPack>()
+                val sk = x.optJSONArray("sketches")
+                if (sk != null) for (k in 0 until sk.length()) {
+                    val q = sk.optJSONObject(k) ?: continue
+                    if (q.optString("id").isNotEmpty() && q.optString("png").isNotEmpty()) packs.add(SketchPack(q.optString("id"), q.optString("png"), q.optString("ink")))
+                }
                 out.add(SharedNote(x.optString("uid"), x.optString("title"), NoteFormat.normalize(x.optString("body")),
-                    x.optString("classDate").ifEmpty { NoteDates.key(created) }, created, edited))
+                    x.optString("classDate").ifEmpty { NoteDates.key(created) }, created, edited,
+                    x.optString("author"), packs))
             }
             SharedBundle(o.optString("subject"), o.optString("subjectDesc"), out)
         } catch (e: Exception) { null }
@@ -134,6 +160,7 @@ object NoteShare {
         val sb = StringBuilder()
         sb.append("AAMT Note: ").append(n.title.ifBlank { "Untitled note" }).append("\n")
         sb.append(label).append("\n")
+        if (n.author.isNotBlank()) sb.append("From: ").append(n.author.trim()).append("\n")
         sb.append("Class date: ").append(NoteDates.pretty(n.classDate)).append("\n")
         sb.append("Last edited: ").append(TimeFmt.stamp(n.edited)).append("\n\n")
         sb.append(n.body.trim()).append("\n\n")
@@ -147,7 +174,7 @@ object NoteShare {
         val notes = ArrayList<SharedNote>()
         for (chunk in raw.split(SEP).map { it.trim() }.filter { it.isNotEmpty() }) {
             var t = chunk
-            var date = ""; var uid = ""
+            var date = ""; var uid = ""; var author = ""
             val m = FOOT.find(t)
             if (m != null) {
                 if (subject.isEmpty()) subject = m.groupValues[1]
@@ -161,12 +188,13 @@ object NoteShare {
                 title = lines[head].removePrefix("AAMT Note:").removePrefix(OLD_NOTE).trim()
                 lines = lines.drop(head + 1).toMutableList()
             } else if (lines.isNotEmpty() && lines[0].startsWith(OLD_BOOK)) lines.removeAt(0)
+            lines.take(5).firstOrNull { it.startsWith("From:") }?.let { author = it.removePrefix("From:").trim() }
             // header lines written by newer versions
-            while (lines.isNotEmpty() && (lines[0].startsWith("Class date:") || lines[0].startsWith("Last edited:") ||
+            while (lines.isNotEmpty() && (lines[0].startsWith("From:") || lines[0].startsWith("Class date:") || lines[0].startsWith("Last edited:") ||
                         (subject.isNotEmpty() && (lines[0] == subject || lines[0].startsWith(subject + " \u2014 ")) && lines.size > 1))) lines.removeAt(0)
-            val body = NoteFormat.normalize(lines.joinToString("\n").trim())
+            val body = NoteFormat.normalize(lines.dropWhile { it.startsWith("From:") || it.startsWith("Class date:") || it.startsWith("Last edited:") || it.isBlank() }.joinToString("\n").trim())
             val now = System.currentTimeMillis()
-            notes.add(SharedNote(uid, title, body, date.ifEmpty { NoteDates.key(now) }, now, now))
+            notes.add(SharedNote(uid, title, body, date.ifEmpty { NoteDates.key(now) }, now, now, author))
         }
         return SharedBundle(subject, "", notes)
     }

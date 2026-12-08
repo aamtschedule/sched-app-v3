@@ -49,3 +49,11 @@ Tap the checkbox marker at the start of a checklist line to toggle it. Notes can
 - **Modules**: upload PDFs/slides/docs/images per subject (Subject > Modules tab). Stored privately; open, share, rename, delete.
 - **Sharing**: share as readable message (with class date + last edited) or as a `.aamtnote` file; import from file or clipboard; duplicates ask Replace / Keep both.
 - All emoji/symbol icons replaced with vector icons (`res/drawable/ic_*.xml`).
+
+## v4.8
+- **Widgets**: solid background (no gradient). Calendar + Class widget draws at ~90% of its height, with a bigger calendar (weekends tinted, class days shaded, orange today, legend).
+- **Countdowns never go negative / stuck**: every widget now schedules an exact wake-up at each class start/end (works offline and with the app closed); screen-on also redraws.
+- **Alarms**: fixed the live notification overwriting the ringing alarm (same id), approximate fallback if exact alarms are denied, lock-screen ring screen, backup notification if the service can't start, self-healing re-registration, one-tap "unrestricted battery".
+- **Notes**: highlight (==text==), sketches beside the note (shared inside .aamtnote files), your name on shared notes + "From classmates" filter.
+- **Viewer**: PDFs and pictures open inside the app with zoom, pen, highlighter, eraser, undo, per-page saved marks, share marked page. New **Images** tab per subject.
+- PPT/PPTX/DOCX still open in another app (export to PDF to annotate in-app).

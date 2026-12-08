@@ -64,10 +64,16 @@ class ScheduleWidget : AppWidgetProvider() {
                 renderAll(context)
             }
             ACTION_RENDER -> renderAll(context)          // redraw from saved data only
+            ACTION_TICK, ACTION_REFRESH -> {
+                // a class just started / ended (or the 15-minute safety tick): redraw from saved data only.
+                // No network here, so it works offline and the countdowns can never run past zero.
+                renderAll(context)
+                try { AlarmScheduler.ensure(context) } catch (_: Exception) { }
+                if (!LiveSyncService.running) LiveSyncService.start(context)
+            }
             AppWidgetManager.ACTION_APPWIDGET_UPDATE,
             AppWidgetManager.ACTION_APPWIDGET_ENABLED,
             ACTION_SYNC,                                 // the refresh button
-            ACTION_REFRESH,
             Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED -> {
@@ -309,30 +315,49 @@ class ScheduleWidget : AppWidgetProvider() {
             Intent(ctx, NotesActivity::class.java).putExtra("subject", subject).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
-    /** Wake the widget at the next class start/end (or in 15 minutes) so "NOW" stays accurate. */
-    private fun scheduleNext(ctx: Context, t: Today, now: Calendar) {
-        try {
-            val midnight = (now.clone() as Calendar).apply {
-                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            var next = now.timeInMillis + 15 * 60 * 1000L
-            for (c in t.classes) for (b in intArrayOf(c.start, c.end)) {
-                val at = midnight + b * 60000L + 1000L
-                if (at > now.timeInMillis && at < next) next = at
-            }
-            val pi = PendingIntent.getBroadcast(ctx, 2,
-                Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_REFRESH),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            (ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager)
-                .setAndAllowWhileIdle(AlarmManager.RTC, next, pi)
-        } catch (e: Exception) { }
-    }
+    private fun scheduleNext(ctx: Context, t: Today, now: Calendar) = scheduleBoundary(ctx)
 
     companion object {
         const val ACTION_TOGGLE = "com.aamt.schedule.TOGGLE_SEM"
         const val ACTION_REFRESH = "com.aamt.schedule.REFRESH"
         const val ACTION_SYNC = "com.aamt.schedule.SYNC_NOW"
         const val ACTION_RENDER = "com.aamt.schedule.RENDER"
+        const val ACTION_TICK = "com.aamt.schedule.TICK"
+
+        /**
+         * Wakes the widgets at the exact second a class starts or ends (or at midnight / in 15 minutes at the latest),
+         * even when the app is closed and there is no internet. Every widget calls this, so the chain never breaks.
+         * Without it a countdown keeps running past zero (negative) until something else happens to redraw it.
+         */
+        fun scheduleBoundary(ctx: Context) {
+            try {
+                val prefs = ctx.getSharedPreferences("prefs", Context.MODE_PRIVATE)
+                val sem = prefs.getInt("sem", 2)
+                val now = Calendar.getInstance()
+                val nowMs = now.timeInMillis
+                val midnight = (now.clone() as Calendar).apply {
+                    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                var next = midnight + 24 * 3600_000L + 500L                      // tomorrow, just after midnight
+                if (nowMs + 15 * 60_000L < next) next = nowMs + 15 * 60_000L      // safety tick
+                val t = try { ScheduleRepo.today(ctx, sem, now) } catch (e: Exception) { null }
+                if (t != null && t.closure == null) for (c in t.classes) for (b in intArrayOf(c.start, c.end)) {
+                    val at = midnight + b * 60_000L + 300L
+                    if (at > nowMs && at < next) next = at
+                }
+                val pi = PendingIntent.getBroadcast(ctx, 2,
+                    Intent(ctx, ScheduleWidget::class.java).setAction(ACTION_TICK),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val exact = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
+                try {
+                    if (exact) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+                    else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+                } catch (e: SecurityException) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+                }
+            } catch (e: Exception) { }
+        }
 
         /** Ask the widget to redraw from the saved data (works from any thread / worker). */
         fun requestRender(ctx: Context) {

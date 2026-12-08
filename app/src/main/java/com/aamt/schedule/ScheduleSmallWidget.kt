@@ -19,6 +19,7 @@ class ScheduleSmallWidget : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         render(context)
+        ScheduleWidget.scheduleBoundary(context)
         LiveSyncService.start(context)
     }
 

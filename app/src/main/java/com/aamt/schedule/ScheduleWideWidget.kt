@@ -25,6 +25,7 @@ class ScheduleWideWidget : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         render(context)
+        ScheduleWidget.scheduleBoundary(context)
         LiveSyncService.start(context)
     }
 
@@ -32,6 +33,11 @@ class ScheduleWideWidget : AppWidgetProvider() {
         super.onEnabled(context)
         SyncWorker.enqueue(context)
         LiveSyncService.start(context)
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: android.os.Bundle?) {
+        super.onAppWidgetOptionsChanged(context, manager, id, newOptions)
+        render(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -105,7 +111,7 @@ class ScheduleWideWidget : AppWidgetProvider() {
             val view = Calendar.getInstance()
             view.set(Calendar.DAY_OF_MONTH, 1)
             view.add(Calendar.MONTH, calOff)
-            v.setTextViewText(R.id.wMonth, SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(view.time).uppercase())
+            v.setTextViewText(R.id.wMonth, SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(view.time).uppercase())
             val lead = view.get(Calendar.DAY_OF_WEEK) - 1
             val cells = ArrayList<Calendar>()
             val dks = ArrayList<String>()
@@ -117,27 +123,38 @@ class ScheduleWideWidget : AppWidgetProvider() {
             val done = HashSet<String>(prefs.getStringSet("done", emptySet<String>()) ?: emptySet<String>())
             val marks = try { ScheduleRepo.marks(ctx, sem, done) } catch (e: Exception) { null }
             val counts = try { ScheduleRepo.dayCounts(ctx, sem, done) } catch (e: Exception) { emptyMap<String, IntArray>() }
-            val closed = try { ScheduleRepo.closureMap(ctx, sem, dks) } catch (e: Exception) { emptyMap<String, String>() }
+            // one pass over the 42 days: which have classes, which have none (suspension / everything cancelled)
+            val closed = HashSet<String>()
+            val hasClass = HashSet<String>()
+            for (n in 0 until 42) {
+                val t2 = try { ScheduleRepo.today(ctx, sem, cells[n]) } catch (e: Exception) { continue }
+                if (t2.closure != null || (t2.classes.isEmpty() && t2.cancelled.isNotEmpty())) closed.add(dks[n])
+                else if (t2.classes.isNotEmpty()) hasClass.add(dks[n])
+            }
             val todayKey = ScheduleRepo.dateKey(now)
             for (n in 0 until 42) {
                 val id = ctx.resources.getIdentifier("w${n + 1}", "id", ctx.packageName)
                 val d = cells[n]; val dk = dks[n]
                 val inMonth = d.get(Calendar.MONTH) == view.get(Calendar.MONTH)
+                val weekend = d.get(Calendar.DAY_OF_WEEK).let { it == Calendar.SATURDAY || it == Calendar.SUNDAY }
                 v.setInt(id, "setBackgroundResource", when {
                     dk == todayKey -> R.drawable.cal_today
-                    closed.containsKey(dk) -> R.drawable.cal_closed
+                    closed.contains(dk) -> R.drawable.cal_closed
                     marks != null && marks.exams.contains(dk) -> R.drawable.cal_exam
                     marks != null && marks.items.contains(dk) -> R.drawable.cal_item
+                    hasClass.contains(dk) && inMonth -> R.drawable.cal_class
                     else -> R.drawable.cal_none
                 })
                 val numCol = Color.parseColor(when {
-                    dk == todayKey -> "#0F1D38"
-                    inMonth -> "#FFFFFF"
-                    else -> "#4A5A7A"
+                    dk == todayKey -> "#FFFFFF"
+                    !inMonth -> "#3E4E70"
+                    weekend -> "#8FA6D6"
+                    else -> "#FFFFFF"
                 })
                 v.setTextColor(id, numCol)
                 v.setTextViewText(id, ScheduleRepo.dayCell(d.get(Calendar.DAY_OF_MONTH), counts[dk], numCol))
             }
+            v.setTextViewText(R.id.wLegend, legend())
             fun nav(code: Int, delta: Int) = PendingIntent.getBroadcast(ctx, code,
                 Intent(ctx, ScheduleWideWidget::class.java).setAction(ACTION_NAV).putExtra("delta", delta), flags)
             v.setOnClickPendingIntent(R.id.wPrev, nav(82, -1))
@@ -146,7 +163,33 @@ class ScheduleWideWidget : AppWidgetProvider() {
 
             v.setOnClickPendingIntent(R.id.wRoot, PendingIntent.getActivity(ctx, 80,
                 Intent(ctx, MainActivity::class.java), flags))
-            mgr.updateAppWidget(ids, v)
+            // the card fills about 90% of the widget's height: 5% gap above and below (every widget has its own size)
+            val landscape = ctx.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            for (id in ids) {
+                val o = try { mgr.getAppWidgetOptions(id) } catch (e: Exception) { null }
+                val hDp = if (o == null) 0 else
+                    (if (landscape) o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) else o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0))
+                val gapDp = if (hDp > 0) (hDp * 0.05f).coerceIn(4f, 40f) else 8f
+                val gapPx = (gapDp * ctx.resources.displayMetrics.density).toInt()
+                v.setViewPadding(R.id.wOuter, 0, gapPx, 0, gapPx)
+                mgr.updateAppWidget(id, v)
+            }
+        }
+
+        /** "● Task  ● Event  ● Exam  ■ Class day" */
+        private fun legend(): CharSequence {
+            val sb = android.text.SpannableStringBuilder()
+            fun item(sym: String, color: Int, label: String) {
+                val a = sb.length
+                sb.append(sym)
+                sb.setSpan(android.text.style.ForegroundColorSpan(color), a, sb.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                sb.append(" ").append(label).append("   ")
+            }
+            item("\u25CF", Color.parseColor("#F2590D"), "Task")
+            item("\u25CF", Color.parseColor("#5B8CFF"), "Event")
+            item("\u25CF", Color.parseColor("#FF5C5C"), "Exam")
+            item("\u25A0", Color.parseColor("#3A5A9A"), "Class day")
+            return sb
         }
     }
 }

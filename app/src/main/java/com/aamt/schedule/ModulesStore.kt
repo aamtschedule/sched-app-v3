@@ -39,6 +39,7 @@ object ModulesStore {
             tmp.writeText(o.toString())
             if (!tmp.renameTo(File(ctx.filesDir, FILE))) File(ctx.filesDir, FILE).writeText(o.toString())
         } catch (e: Exception) { }
+        BackupStore.requestMirror(ctx)
     }
 
     private fun dir(ctx: Context): File = File(ctx.filesDir, "modules").apply { mkdirs() }
@@ -56,6 +57,44 @@ object ModulesStore {
             out.add(Module(x.optString("id"), x.optString("name"), x.optLong("size"), x.optString("mime"), x.optLong("ts"), x.optString("file")))
         }
         return out
+    }
+
+    fun find(ctx: Context, subject: String, id: String): Module? = list(ctx, subject).firstOrNull { it.id == id }
+
+    fun isImage(m: Module): Boolean {
+        val ext = m.name.substringAfterLast('.', "").lowercase(Locale.US)
+        return m.mime.startsWith("image/") || ext in listOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic")
+    }
+
+    fun isPdf(m: Module): Boolean = m.mime == "application/pdf" || m.name.lowercase(Locale.US).endsWith(".pdf")
+
+    fun allFiles(ctx: Context): List<Module> {
+        val out = ArrayList<Module>()
+        for (k in root(ctx).keys()) out.addAll(list(ctx, k))
+        return out
+    }
+
+    fun filesDir(ctx: Context): File = dir(ctx)
+
+    /** Restores modules from a backup: [copier] copies the stored file back, returns false when it is missing. */
+    @Synchronized
+    fun mergeFrom(ctx: Context, incoming: JSONObject, copier: (String) -> Boolean): Int {
+        val o = root(ctx)
+        var added = 0
+        for (k in incoming.keys()) {
+            val src = incoming.optJSONArray(k) ?: continue
+            val dst = o.optJSONArray(k) ?: JSONArray().also { o.put(k, it) }
+            val have = HashSet<String>()
+            for (i in 0 until dst.length()) have.add(dst.optJSONObject(i)?.optString("id") ?: "")
+            for (i in 0 until src.length()) {
+                val x = src.optJSONObject(i) ?: continue
+                if (have.contains(x.optString("id"))) continue
+                if (!copier(x.optString("file"))) continue
+                dst.put(x); added++
+            }
+        }
+        if (added > 0) save(ctx)
+        return added
     }
 
     fun count(ctx: Context, subject: String): Int = list(ctx, subject).size
@@ -116,7 +155,10 @@ object ModulesStore {
         val keep = JSONArray()
         for (i in 0 until a.length()) {
             val x = a.optJSONObject(i) ?: continue
-            if (x.optString("id") == id) { try { File(dir(ctx), x.optString("file")).delete() } catch (e: Exception) { } }
+            if (x.optString("id") == id) {
+                try { File(dir(ctx), x.optString("file")).delete() } catch (e: Exception) { }
+                try { AnnotStore.removeFor(ctx, id) } catch (e: Exception) { }
+            }
             else keep.put(x)
         }
         root(ctx).put(subject, keep)

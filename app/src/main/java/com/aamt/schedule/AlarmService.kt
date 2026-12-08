@@ -35,9 +35,14 @@ class AlarmService : Service() {
         extras = intent?.extras ?: Bundle()
         ensureChannel()
         val n = build(extras, true)
-        if (Build.VERSION.SDK_INT >= 29)
-            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        else startForeground(NOTIF_ID, n)
+        try {
+            if (Build.VERSION.SDK_INT >= 29)
+                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            else startForeground(NOTIF_ID, n)
+        } catch (e: Exception) {
+            // Android refused to make this a foreground service: still show the alarm, sound and vibrate below.
+            try { (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, n) } catch (_: Exception) { }
+        }
         stopSound()
         startSound()
         startVibration()
@@ -90,6 +95,10 @@ class AlarmService : Service() {
                 Intent(this, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_SNOOZE).putExtras(ex), flags)
             b.addAction(0, "Dismiss", stop)
             b.addAction(0, "Snooze 5 min", snooze)
+            // on a locked / sleeping phone this opens the ring screen instead of only a quiet notification
+            val ring = PendingIntent.getActivity(this, 22,
+                Intent(this, AlarmRingActivity::class.java).putExtras(ex).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
+            b.setFullScreenIntent(ring, true)
         }
         return b.build()
     }
@@ -148,7 +157,7 @@ class AlarmService : Service() {
     private fun endAlarm() {
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIF_ID + 1, build(extras, false))
+            nm.notify(DONE_NOTIF_ID, build(extras, false))
         } catch (e: Exception) { }
         stopSelf()
     }
@@ -161,6 +170,41 @@ class AlarmService : Service() {
 
     companion object {
         const val CHANNEL_ID = "class_alarm"
-        const val NOTIF_ID = 4242
+        // must differ from the live-schedule notification (4242), which used to overwrite the ringing alarm
+        const val NOTIF_ID = 4243
+        const val DONE_NOTIF_ID = 4244
+
+        /** Last-resort alarm when a foreground service cannot be started: a loud, vibrating high-priority notification. */
+        fun postFallback(ctx: Context, ex: Bundle) {
+            try {
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel("class_alarm_fallback") == null) {
+                    val ch = NotificationChannel("class_alarm_fallback", "Class alarms (backup)", NotificationManager.IMPORTANCE_HIGH)
+                    ch.enableVibration(true)
+                    ch.vibrationPattern = longArrayOf(0, 700, 600, 700, 600, 700)
+                    ch.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+                    nm.createNotificationChannel(ch)
+                }
+                val code = ex.getString("code") ?: "Class"
+                val lead = ex.getInt("lead", 0)
+                val text = listOf(ex.getString("desc") ?: "", ex.getString("room") ?: "", ex.getString("startText") ?: "")
+                    .filter { it.isNotEmpty() }.joinToString(" · ")
+                val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                val n = NotificationCompat.Builder(ctx, "class_alarm_fallback")
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle(if (lead == 0) "$code starts now" else "$code starts in $lead min")
+                    .setContentText(text)
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setAutoCancel(true)
+                    .setContentIntent(open)
+                    .build()
+                nm.notify(DONE_NOTIF_ID, n)
+            } catch (_: Exception) { }
+        }
     }
 }

@@ -116,23 +116,40 @@ object AlarmScheduler {
         val pi = PendingIntent.getBroadcast(ctx, REQ_FIRE,
             Intent(ctx, AlarmReceiver::class.java).setAction(AlarmReceiver.ACTION_FIRE).putExtras(extras), flags)
         val show = PendingIntent.getActivity(ctx, 0, Intent(ctx, AlarmSettingsActivity::class.java), flags)
+        // setAlarmClock is exact and survives Doze / a closed app. If exact alarms are not allowed we still
+        // schedule an approximate one instead of silently having NO alarm at all.
+        var exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
         try {
-            // setAlarmClock is exact; on Android 12+ protect against missing special access.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
-                p.edit().putString("alarm_next_text", "Allow exact alarms in Android settings to enable reliable reminders").apply()
+            if (exact) am.setAlarmClock(AlarmManager.AlarmClockInfo(f.at, show), pi)
+            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, f.at, pi)
+        } catch (_: SecurityException) {
+            exact = false
+            try { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, f.at, pi) }
+            catch (_: Exception) {
+                p.edit().putString("alarm_next_text", "Unable to schedule the next alarm").apply()
                 return
             }
-            am.setAlarmClock(AlarmManager.AlarmClockInfo(f.at, show), pi)
-        } catch (_: SecurityException) {
-            p.edit().putString("alarm_next_text", "Allow exact alarms in Android settings to enable reliable reminders").apply()
-            return
         } catch (_: Exception) {
             p.edit().putString("alarm_next_text", "Unable to schedule the next alarm").apply()
             return
         }
         val whenText = TimeFmt.dayClock(f.at)
         p.edit().putString("alarm_next_text",
-            "${f.cls.id} · class at ${fmt12(f.cls.start)} · rings $whenText").apply()
+            "${f.cls.id} · class at ${fmt12(f.cls.start)} · rings $whenText" +
+                (if (exact) "" else " (approximate - allow exact alarms for on-time reminders)")).apply()
+        lastEnsure = System.currentTimeMillis()
+    }
+
+    @Volatile private var lastEnsure = 0L
+
+    /**
+     * Safety net: re-registers the next alarm if it was lost (phone cleaned by a battery manager, data cleared,
+     * time change ...). Called whenever the widgets tick and from every background wake-up, so it works with the app closed.
+     */
+    fun ensure(ctx: Context) {
+        if (!enabled(ctx)) return
+        if (System.currentTimeMillis() - lastEnsure < 30_000L) return
+        reschedule(ctx)
     }
 
     /** Requests a five-minute background refresh; Android may defer it during Doze/battery saving. */

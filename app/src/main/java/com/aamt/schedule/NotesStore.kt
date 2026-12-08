@@ -1,6 +1,7 @@
 package com.aamt.schedule
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -40,5 +41,27 @@ object NotesStore {
             tmp.writeText(o.toString())
             if (!tmp.renameTo(File(ctx.filesDir, FILE))) File(ctx.filesDir, FILE).writeText(o.toString())
         } catch (e: Exception) { }
+        BackupStore.requestMirror(ctx)
+    }
+
+    /** Adds notes from a backup that this phone does not have yet. Returns how many were added. */
+    @Synchronized
+    fun mergeFrom(ctx: Context, incoming: JSONObject): Int {
+        val root = load(ctx)
+        var added = 0
+        for (k in incoming.keys()) {
+            val src = incoming.optJSONArray(k) ?: continue
+            val dst = root.optJSONArray(k) ?: JSONArray().also { root.put(k, it) }
+            val have = HashSet<String>()
+            for (i in 0 until dst.length()) { val n = dst.optJSONObject(i) ?: continue; have.add(n.optString("id")); have.add(n.optString("uid")) }
+            for (i in 0 until src.length()) {
+                val n = src.optJSONObject(i) ?: continue
+                val id = n.optString("id"); val uid = n.optString("uid")
+                if (have.contains(id) || (uid.isNotEmpty() && have.contains(uid))) continue
+                dst.put(n); added++
+            }
+        }
+        if (added > 0) save(ctx)
+        return added
     }
 }

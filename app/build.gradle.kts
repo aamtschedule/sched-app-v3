@@ -12,8 +12,8 @@ android {
         applicationId = "com.aamt.schedule"
         minSdk = 24
         targetSdk = 34
-        versionCode = 10
-        versionName = "4.6"
+        versionCode = 12
+        versionName = "4.8"
     }
     buildFeatures { buildConfig = true }
     // One fixed key for every build, so new APKs update the installed app instead of conflicting.
@@ -53,6 +53,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.work:work-runtime:2.9.1")
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging-ktx")
 }
