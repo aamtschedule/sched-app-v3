@@ -57,3 +57,6 @@ Tap the checkbox marker at the start of a checklist line to toggle it. Notes can
 - **Notes**: highlight (==text==), sketches beside the note (shared inside .aamtnote files), your name on shared notes + "From classmates" filter.
 - **Viewer**: PDFs and pictures open inside the app with zoom, pen, highlighter, eraser, undo, per-page saved marks, share marked page. New **Images** tab per subject.
 - PPT/PPTX/DOCX still open in another app (export to PDF to annotate in-app).
+
+
+Task sync diagnostics: if Firestore returns an HTTP error, the Tasks widget now shows the failing collection and a shortened server error message. Share that exact message when troubleshooting HTTP 429.

@@ -82,7 +82,7 @@ object ScheduleRepo {
         else -> null
     }
 
-    private class Res(val docs: JSONArray?, val code: Int, val retryAfterMs: Long = 0L)
+    private class Res(val docs: JSONArray?, val code: Int, val retryAfterMs: Long = 0L, val detail: String = "")
     private data class HttpResult(val code: Int, val body: String, val retryAfterMs: Long = 0L)
 
     private fun httpDetailed(method: String, url: String, body: String?, bearer: String?,
@@ -129,7 +129,7 @@ object ScheduleRepo {
             if (page.isNotEmpty()) u += "&pageToken=" + URLEncoder.encode(page, "UTF-8")
             val response = httpDetailed("GET", u, null, bearer)
             val code = response.code
-            if (code != 200) return Res(null, code, response.retryAfterMs)
+            if (code != 200) return Res(null, code, response.retryAfterMs, response.body.take(1600))
             val root = JSONObject(response.body)
             val docs = root.optJSONArray("documents")
             if (docs != null) for (i in 0 until docs.length()) {
@@ -144,6 +144,20 @@ object ScheduleRepo {
             if (page.isEmpty()) break
         }
         return Res(out, 200)
+    }
+
+    private fun errorSummary(body: String): String {
+        if (body.isBlank()) return "No error details returned"
+        return try {
+            val root = JSONObject(body)
+            val error = root.optJSONObject("error")
+            val status = error?.optString("status", "") ?: ""
+            val message = error?.optString("message", "") ?: ""
+            listOf(status, message).filter { it.isNotBlank() }.joinToString(": ").ifBlank { body }
+                .replace('\n', ' ').take(260)
+        } catch (_: Exception) {
+            body.replace('\n', ' ').replace('\r', ' ').take(260)
+        }
     }
 
     /** Anonymous Firebase sign-in, only used when the database refuses key-only reads. */
@@ -206,7 +220,12 @@ object ScheduleRepo {
 
     /** Downloads live schedule data. Network refreshes are throttled because widgets share this cache. */
     @Volatile var lastChanged = false
-    private const val MIN_FETCH_INTERVAL_MS = 10 * 60 * 1000L
+    // All app surfaces share this single cache. Pulling six full collections every
+    // ten minutes multiplied reads across every installed device and exhausted the
+    // project's free daily Firestore quota. Normal sync is now every 30 minutes;
+    // explicit user refreshes may run once every 5 minutes.
+    private const val MIN_FETCH_INTERVAL_MS = 30 * 60 * 1000L
+    private const val MIN_FORCE_FETCH_INTERVAL_MS = 5 * 60 * 1000L
     private const val BASE_429_BACKOFF_MS = 15 * 60 * 1000L
     private const val MAX_429_BACKOFF_MS = 60 * 60 * 1000L
 
@@ -223,7 +242,7 @@ object ScheduleRepo {
                 lastChanged = false
                 return@synchronized cachedTaskSync || p.getLong("sync_ok_time", 0L) > 0L
             }
-            val minimumGap = if (force) 60_000L else MIN_FETCH_INTERVAL_MS
+            val minimumGap = if (force) MIN_FORCE_FETCH_INTERVAL_MS else MIN_FETCH_INTERVAL_MS
             if (lastAttempt > 0L && now - lastAttempt < minimumGap) {
                 lastChanged = false
                 return@synchronized cachedTaskSync || p.getLong("sync_ok_time", 0L) > 0L
@@ -237,6 +256,7 @@ object ScheduleRepo {
             var okCount = 0
             var changed = false
             var lastErr = ""
+            var lastErrorDetail = ""
             var got429 = false
             var retryAfterMs = 0L
             var eventsOk = false
@@ -278,6 +298,7 @@ object ScheduleRepo {
                         if (col == "events") eventsOk = true
                     } else {
                         lastErr = if (r.code == 429) "Server rate limit (429)" else "Sync failed (${r.code})"
+                        lastErrorDetail = "$col: ${errorSummary(r.detail)}"
                         if (r.code == 429) {
                             got429 = true
                             retryAfterMs = maxOf(retryAfterMs, r.retryAfterMs)
@@ -286,8 +307,9 @@ object ScheduleRepo {
                         // Stop immediately on a 429 instead of sending five more requests into the same limit.
                         if (r.code == 429) break
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     lastErr = "Network error"
+                    lastErrorDetail = "$col: ${e.javaClass.simpleName}: ${e.message ?: "No details"}".take(320)
                     if (col == "events") p.edit().putString("events_sync_msg", lastErr).apply()
                 }
             }
@@ -297,6 +319,7 @@ object ScheduleRepo {
                 .putLong("sync_time", completedAt)
                 .putBoolean("sync_ok", okCount == COLS.size)
                 .putString("sync_msg", if (okCount in 1 until COLS.size) "Partly updated" else lastErr)
+                .putString("sync_error_detail", lastErrorDetail)
             if (eventsOk) {
                 ed.putBoolean("events_sync_ok", true)
                     .putLong("events_sync_ok_time", completedAt)
@@ -615,9 +638,10 @@ object ScheduleRepo {
         val p = prefs(ctx)
         if (p.getBoolean("events_sync_ok", false) || arr(ctx, "events").length() > 0) return "No pending tasks or events"
         val detail = p.getString("events_sync_msg", p.getString("sync_msg", "")) ?: ""
+        val diagnostic = p.getString("sync_error_detail", "")?.takeIf { it.isNotBlank() }
         return when {
-            detail.contains("429") -> "Server rate limit (429) · retrying automatically"
-            detail.isNotBlank() -> "$detail · retrying automatically"
+            detail.contains("429") -> "Server rate limit (429) · " + (diagnostic ?: "retrying automatically")
+            detail.isNotBlank() -> detail + (diagnostic?.let { " · $it" } ?: " · retrying automatically")
             p.getLong("sync_attempt", 0L) > 0L -> "Task sync is pending · retrying automatically"
             else -> "Task data has not synced yet · tap Refresh"
         }

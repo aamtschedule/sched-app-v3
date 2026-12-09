@@ -1,4 +1,4 @@
-name: Build APKs
+name: Build AAMT Schedule APKs
 on:
   push:
     branches: [main, master]
@@ -25,16 +25,35 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > app/aamt.jks; else echo "No signing key secret - using the temporary debug key"; fi
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-      - run: gradle assemblePublicDebug assembleAdminDebug --no-daemon
+      - name: Build PUBLIC and ADMIN APKs
+        run: gradle assemblePublicDebug assembleAdminDebug --no-daemon
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Package both APKs into one ZIP
+        run: |
+          set -euo pipefail
+          mkdir -p release/AAMT-Schedule-v3
+          PUBLIC_APK=$(find app/build/outputs/apk/public/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)
+          ADMIN_APK=$(find app/build/outputs/apk/admin/debug -maxdepth 1 -type f -name '*.apk' | head -n 1)
+          test -n "$PUBLIC_APK"
+          test -n "$ADMIN_APK"
+          cp "$PUBLIC_APK" release/AAMT-Schedule-v3/AAMT-Schedule-Public.apk
+          cp "$ADMIN_APK" release/AAMT-Schedule-v3/AAMT-Schedule-Admin.apk
+          cat > release/AAMT-Schedule-v3/README.txt <<'EOF'
+          AAMT Schedule v3
+
+          AAMT-Schedule-Public.apk: Public/student version
+          AAMT-Schedule-Admin.apk: Admin version
+
+          Install the version appropriate for your role. Keep the same signing key
+          for future updates so existing installations can be upgraded.
+          EOF
+          cd release
+          zip -r AAMT-Schedule-v3.zip AAMT-Schedule-v3
       - uses: actions/upload-artifact@v4
         with:
-          name: AAMT-Schedule-PUBLIC-APK
-          path: app/build/outputs/apk/public/debug/*.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: AAMT-Schedule-ADMIN-APK
-          path: app/build/outputs/apk/admin/debug/*.apk
+          name: AAMT-Schedule-v3
+          path: release/AAMT-Schedule-v3.zip
+          if-no-files-found: error
